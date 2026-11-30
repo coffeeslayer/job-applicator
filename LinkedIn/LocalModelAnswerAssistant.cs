@@ -464,26 +464,40 @@ public static class ExternalApplicationFormAssistant
                     continue;
                 }
 
-                var question = await choice.EvaluateAsync<string>(
-                    """
-                    element => {
-                        const labels = Array.from(element.labels || []).map(label => label.innerText.trim()).filter(Boolean).join(' ');
-                        const container = element.closest('.field, .form-field, .application-question, [class*="question"]');
-                        return labels || (container?.innerText || '').trim() || element.getAttribute('aria-label') || '';
-                    }
-                    """);
-
+                var (question, optionLabel, isMultiCheckboxGroup) = await GetCheckboxContextAsync(choice);
+                var isRequired = await IsFieldRequiredAsync(choice, question);
                 var explicitAnswer = personalProfile?.AnswerForQuestion(question);
-                if (string.Equals(explicitAnswer, "Yes", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(explicitAnswer, "Agree", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(explicitAnswer, "True", StringComparison.OrdinalIgnoreCase))
+                if (isMultiCheckboxGroup)
+                {
+                    if (!string.IsNullOrWhiteSpace(explicitAnswer) &&
+                        !string.IsNullOrWhiteSpace(optionLabel) &&
+                        AnswersEqual(explicitAnswer, optionLabel))
+                    {
+                        if (await CheckRadioOrLabelAsync(formRoot, choice))
+                        {
+                            Console.WriteLine($"  Checked '{optionLabel}' for '{question}'.");
+                            draftedCount++;
+                        }
+                        else if (isRequired)
+                        {
+                            unansweredQuestions.Add(question);
+                        }
+                    }
+                    else if (string.IsNullOrWhiteSpace(explicitAnswer) && isRequired)
+                    {
+                        unansweredQuestions.Add(question);
+                    }
+                }
+                else if (string.Equals(explicitAnswer, "Yes", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(explicitAnswer, "Agree", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(explicitAnswer, "True", StringComparison.OrdinalIgnoreCase))
                 {
                     if (await CheckRadioOrLabelAsync(formRoot, choice))
                     {
                         Console.WriteLine($"  Checked '{question}'.");
                         draftedCount++;
                     }
-                    else
+                    else if (isRequired)
                     {
                         unansweredQuestions.Add(question);
                     }
@@ -493,7 +507,7 @@ public static class ExternalApplicationFormAssistant
                 {
                     // Desired answer is No for a checkbox: leaving it unchecked satisfies the requirement.
                 }
-                else
+                else if (isRequired)
                 {
                     unansweredQuestions.Add(question);
                 }
@@ -830,9 +844,17 @@ public static class ExternalApplicationFormAssistant
                 }
             }
 
-            var question = await GetFieldQuestionAsync(checkbox);
+            var (question, optionLabel, isMultiCheckboxGroup) = await GetCheckboxContextAsync(checkbox);
             var answer = profile.AnswerForQuestion(question);
-            if (answer is null || !new[] { "Yes", "Agree", "True" }.Contains(answer, StringComparer.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(answer))
+            {
+                continue;
+            }
+
+            var shouldCheck = isMultiCheckboxGroup
+                ? !string.IsNullOrWhiteSpace(optionLabel) && AnswersEqual(answer, optionLabel)
+                : new[] { "Yes", "Agree", "True" }.Contains(answer, StringComparer.OrdinalIgnoreCase);
+            if (!shouldCheck)
             {
                 continue;
             }
@@ -986,6 +1008,71 @@ public static class ExternalApplicationFormAssistant
                         catch { }
                     }
 
+                    if (matchingOptions.Count == 0 &&
+                        string.Equals(effectiveComboAnswer, "LinkedIn", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var fallbackReferralCandidates = new[]
+                        {
+                            "Company Career page",
+                            "Company page",
+                            "Company website",
+                            "Career page",
+                            "Career site"
+                        };
+                        for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
+                        {
+                            var option = options.Nth(optionIndex);
+                            if (!await option.IsVisibleAsync())
+                            {
+                                continue;
+                            }
+                            var label = Regex.Replace(await option.InnerTextAsync(), @"\s+", " ").Trim();
+                            if (fallbackReferralCandidates.Any(c =>
+                                    NormalizeOrdered(label).Contains(NormalizeOrdered(c), StringComparison.OrdinalIgnoreCase)))
+                            {
+                                matchingOptions.Add(option);
+                            }
+                        }
+                        if (matchingOptions.Count == 1)
+                        {
+                            effectiveComboAnswer = "Company page";
+                        }
+                    }
+
+                    if (matchingOptions.Count == 0 &&
+                        !string.IsNullOrWhiteSpace(profile.Residence) &&
+                        string.Equals(effectiveComboAnswer, profile.Residence, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var locationFallbacks = new[]
+                        {
+                            profile.Country ?? "United States",
+                            profile.AdditionalEntries?.GetValueOrDefault("state") ?? "Florida"
+                        };
+                        foreach (var fallbackLocation in locationFallbacks)
+                        {
+                            var fallbackMatches = new List<ILocator>();
+                            for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
+                            {
+                                var option = options.Nth(optionIndex);
+                                if (!await option.IsVisibleAsync())
+                                {
+                                    continue;
+                                }
+                                var label = Regex.Replace(await option.InnerTextAsync(), @"\s+", " ").Trim();
+                                if (AnswersEqual(fallbackLocation, label))
+                                {
+                                    fallbackMatches.Add(option);
+                                }
+                            }
+                            if (fallbackMatches.Count == 1)
+                            {
+                                matchingOptions = fallbackMatches;
+                                effectiveComboAnswer = fallbackLocation;
+                                break;
+                            }
+                        }
+                    }
+
                     if (matchingOptions.Count > 1)
                     {
                         var exactMatches = new List<ILocator>();
@@ -1059,7 +1146,7 @@ public static class ExternalApplicationFormAssistant
     private static string NormalizeOrdered(string text) =>
         Regex.Replace(text ?? "", @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
 
-    private static bool AnswersEqual(string answer, string option)
+    public static bool AnswersEqual(string answer, string option)
     {
         var normalizedAnswer = NormalizeOrdered(answer);
         var normalizedOption = NormalizeOrdered(option);
@@ -1078,8 +1165,11 @@ public static class ExternalApplicationFormAssistant
         if ((normalizedAnswer == "yes" || normalizedAnswer == "agree" || normalizedAnswer == "true") &&
             (normalizedOption == "yes" || normalizedOption.StartsWith("yes ") || normalizedOption == "true" || normalizedOption == "1" ||
              normalizedOption == "agree" || normalizedOption == "i agree" || normalizedOption == "i confirm" ||
-             normalizedOption == "confirm" || normalizedOption == "i acknowledge" || normalizedOption == "acknowledge" ||
-             normalizedOption == "acknowledged" || normalizedOption == "i accept" || normalizedOption == "accept" ||
+             normalizedOption == "confirm" || normalizedOption.StartsWith("confirm ") ||
+             normalizedOption == "i acknowledge" || normalizedOption == "acknowledge" ||
+             normalizedOption.StartsWith("acknowledge ") || normalizedOption == "acknowledged" ||
+             normalizedOption == "i accept" || normalizedOption == "accept" ||
+             normalizedOption.StartsWith("accept ") || normalizedOption == "check this box" ||
              normalizedOption.StartsWith("i confirm ") || normalizedOption.StartsWith("i acknowledge ") || normalizedOption.StartsWith("i agree ")))
         {
             return true;
@@ -1116,6 +1206,23 @@ public static class ExternalApplicationFormAssistant
             return true;
         }
 
+        var isAdvancedAiWorkflowAnswer =
+            normalizedAnswer.Contains("advanced ai", StringComparison.Ordinal) ||
+            (normalizedAnswer.Contains("ai", StringComparison.Ordinal) &&
+             (normalizedAnswer.Contains("systemize", StringComparison.Ordinal) ||
+              normalizedAnswer.Contains("automate workflows", StringComparison.Ordinal)));
+        var isAdvancedAiWorkflowOption =
+            normalizedOption.Contains("design or automate workflows with ai", StringComparison.Ordinal) ||
+            normalizedOption.Contains("automate workflows with ai", StringComparison.Ordinal) ||
+            (normalizedOption.Contains("building agents", StringComparison.Ordinal) &&
+             normalizedOption.Contains("ai", StringComparison.Ordinal)) ||
+            (normalizedOption.Contains("advanced ai", StringComparison.Ordinal) &&
+             normalizedOption.Contains("workflow", StringComparison.Ordinal));
+        if (isAdvancedAiWorkflowAnswer && isAdvancedAiWorkflowOption)
+        {
+            return true;
+        }
+
         var isDeclineAnswer = normalizedAnswer.Contains("don t wish") ||
                               normalizedAnswer.Contains("do not wish") ||
                               normalizedAnswer.Contains("decline") ||
@@ -1133,8 +1240,69 @@ public static class ExternalApplicationFormAssistant
             return true;
         }
 
+        var stateAbbrev = PersonalProfile.TryGetStateAbbreviation(normalizedAnswer);
+        if (stateAbbrev is not null && normalizedOption.Equals(stateAbbrev, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
         return normalizedOption.StartsWith(normalizedAnswer + " ", StringComparison.Ordinal) ||
                normalizedOption.EndsWith(" " + normalizedAnswer, StringComparison.Ordinal);
+    }
+
+    private static async Task<(string Question, string OptionLabel, bool IsMultiCheckboxGroup)> GetCheckboxContextAsync(ILocator checkbox)
+    {
+        var result = await checkbox.EvaluateAsync<JsonElement>(
+            """
+            element => {
+                const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+                const labelledBy = (element.getAttribute('aria-labelledby') || '')
+                    .split(/\s+/).filter(Boolean)
+                    .map(id => clean(document.getElementById(id)?.innerText || document.getElementById(id)?.textContent))
+                    .filter(Boolean).join(' ');
+                const directLabels = Array.from(element.labels || [])
+                    .map(l => clean(l.innerText || l.textContent))
+                    .filter(Boolean).join(' ');
+                const ancestorLabel = clean(element.closest('label')?.innerText || element.closest('label')?.textContent);
+                const optionLabel = directLabels || ancestorLabel || clean(element.getAttribute('aria-label')) || '';
+
+                const container = element.closest(
+                    'fieldset, [role="group"], .field, .form-field, .application-question, [class*="checkbox" i], [class*="question" i], [class*="field" i]');
+                const checkboxesInContainer = container
+                    ? Array.from(container.querySelectorAll('input[type="checkbox"]'))
+                    : [element];
+                const isMulti = checkboxesInContainer.length > 1;
+
+                let containerPrompt = '';
+                if (container) {
+                    const legend = clean(container.querySelector('legend')?.innerText || container.querySelector('legend')?.textContent);
+                    if (legend) {
+                        containerPrompt = legend;
+                    } else if (isMulti) {
+                        const heading = container.querySelector('h1, h2, h3, h4, h5, h6, p, [class*="label"], [class*="title"], [class*="prompt"]');
+                        containerPrompt = clean(heading?.innerText || heading?.textContent);
+                    } else {
+                        containerPrompt = clean(container.innerText || container.textContent);
+                    }
+                }
+
+                let question;
+                if (isMulti) {
+                    question = containerPrompt || labelledBy || optionLabel || element.getAttribute('name') || '';
+                } else if (containerPrompt && (!optionLabel || optionLabel.length < 40 || containerPrompt.length > optionLabel.length + 15)) {
+                    question = containerPrompt;
+                } else {
+                    question = labelledBy || optionLabel || containerPrompt || element.getAttribute('name') || '';
+                }
+
+                return { question, optionLabel, isMulti };
+            }
+            """);
+
+        return (
+            result.GetProperty("question").GetString() ?? "",
+            result.GetProperty("optionLabel").GetString() ?? "",
+            result.GetProperty("isMulti").GetBoolean());
     }
 
     private static async Task<string> GetRadioGroupQuestionAsync(ILocator radio) =>

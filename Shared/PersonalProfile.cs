@@ -164,29 +164,10 @@ public sealed record PersonalProfile(
 
         var normalized = Regex.Replace(question, @"[^\p{L}\p{N}]+", " ").Trim();
 
-        if (AdditionalEntries is not null)
+        if (AdditionalEntries is not null &&
+            AdditionalEntries.TryGetValue(normalized, out var exact))
         {
-            if (AdditionalEntries.TryGetValue(normalized, out var exact))
-            {
-                return exact;
-            }
-
-            foreach (var (key, value) in AdditionalEntries)
-            {
-                if (key.Length >= 14 &&
-                    normalized.Length >= 14 &&
-                    normalized.Contains(key, StringComparison.OrdinalIgnoreCase))
-                {
-                    return value;
-                }
-                if (normalized.Length >= 16 &&
-                    key.Length >= normalized.Length &&
-                    normalized.Length * 10 >= key.Length * 6 &&
-                    key.Contains(normalized, StringComparison.OrdinalIgnoreCase))
-                {
-                    return value;
-                }
-            }
+            return exact;
         }
         if (normalized.Equals("email", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("email address", StringComparison.OrdinalIgnoreCase) ||
@@ -194,10 +175,13 @@ public sealed record PersonalProfile(
         {
             return Email;
         }
-        if (normalized.Equals("phone", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("phone number", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("mobile number", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("telephone", StringComparison.OrdinalIgnoreCase))
+        if ((normalized.Equals("phone", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("phone number", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("mobile number", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("telephone", StringComparison.OrdinalIgnoreCase)) &&
+            !ContainsWord(normalized, "sms") &&
+            !normalized.Contains("text message", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("consent", StringComparison.OrdinalIgnoreCase))
         {
             return Phone;
         }
@@ -209,6 +193,8 @@ public sealed record PersonalProfile(
         }
         if (normalized.Equals("last name", StringComparison.OrdinalIgnoreCase) ||
             normalized.Equals("legal last name", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("preferred last name", StringComparison.OrdinalIgnoreCase) ||
+            ContainsWord(normalized, "surname") ||
             normalized.StartsWith("what is your last name", StringComparison.OrdinalIgnoreCase))
         {
             return LegalLastName;
@@ -242,10 +228,15 @@ public sealed record PersonalProfile(
         }
         if (normalized.Contains("country", StringComparison.OrdinalIgnoreCase) &&
             !normalized.Contains("authorized to work", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("authorization to work", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("employment authorization", StringComparison.OrdinalIgnoreCase) &&
             !normalized.Contains("allowed to work", StringComparison.OrdinalIgnoreCase) &&
             !normalized.Contains("eligible to work", StringComparison.OrdinalIgnoreCase) &&
             !normalized.Contains("right to work", StringComparison.OrdinalIgnoreCase) &&
             !normalized.Contains("work authorization", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("work permit", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("sponsor", StringComparison.OrdinalIgnoreCase) &&
+            !ContainsWord(normalized, "visa") &&
             !normalized.Contains("citizen", StringComparison.OrdinalIgnoreCase))
         {
             return Country;
@@ -263,13 +254,26 @@ public sealed record PersonalProfile(
         {
             return Degree;
         }
-        if (normalized.Contains("current company", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("current employer", StringComparison.OrdinalIgnoreCase))
+        if ((normalized.Contains("current company", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("current employer", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("most recent company", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("most recent employer", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("company employed by", StringComparison.OrdinalIgnoreCase)) &&
+            !normalized.Contains("non compete", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("noncompete", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("non competition", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("non solicitation", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("agreement", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("restrict", StringComparison.OrdinalIgnoreCase))
         {
             return CurrentEmployer;
         }
         if (normalized.StartsWith("current job title", StringComparison.OrdinalIgnoreCase) ||
-            normalized.StartsWith("current title", StringComparison.OrdinalIgnoreCase))
+            normalized.StartsWith("current title", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("most recent title", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("title held", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("current role", StringComparison.OrdinalIgnoreCase) ||
+            normalized.StartsWith("current role ", StringComparison.OrdinalIgnoreCase))
         {
             return CurrentJobTitle;
         }
@@ -279,7 +283,14 @@ public sealed record PersonalProfile(
             return ProfessionalCertifications;
         }
         if (normalized.Contains("github", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("portfolio", StringComparison.OrdinalIgnoreCase))
+            ((normalized.Equals("portfolio", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("portfolio url", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("portfolio link", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("portfolio website", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("online portfolio", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("personal portfolio", StringComparison.OrdinalIgnoreCase)) &&
+             !normalized.Contains("customer", StringComparison.OrdinalIgnoreCase) &&
+             !normalized.Contains("client", StringComparison.OrdinalIgnoreCase)))
         {
             return AdditionalEntries?.GetValueOrDefault("github");
         }
@@ -292,9 +303,21 @@ public sealed record PersonalProfile(
             normalized.Contains("start date", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("when can you start", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("earliest start", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("date available", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("available date", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("availability", StringComparison.OrdinalIgnoreCase))
         {
             return AdditionalEntries?.GetValueOrDefault("notice period") ?? "2 weeks";
+        }
+        if (normalized.Contains("language", StringComparison.OrdinalIgnoreCase) &&
+            (normalized.Contains("speak", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("fluent", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("native", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("business level", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("proficiency", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("proficient", StringComparison.OrdinalIgnoreCase)))
+        {
+            return AdditionalEntries?.GetValueOrDefault("languages spoken at a native or business level") ?? "English";
         }
         if (normalized.Contains("background check", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("background investigation", StringComparison.OrdinalIgnoreCase) ||
@@ -328,10 +351,20 @@ public sealed record PersonalProfile(
         }
         if ((normalized.Contains("text you", StringComparison.OrdinalIgnoreCase) ||
              ContainsWord(normalized, "sms") ||
-             normalized.Contains("text message", StringComparison.OrdinalIgnoreCase)) &&
+             normalized.Contains("text message", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("text messages", StringComparison.OrdinalIgnoreCase)) &&
             (normalized.Contains("updates", StringComparison.OrdinalIgnoreCase) ||
              normalized.Contains("application", StringComparison.OrdinalIgnoreCase) ||
-             normalized.Contains("notifications", StringComparison.OrdinalIgnoreCase)))
+             normalized.Contains("notifications", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("opt in", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("hiring", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("interview", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("recruit", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("reminder", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("receive", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("receiving", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("consent", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("message and data rates", StringComparison.OrdinalIgnoreCase)))
         {
             return AdditionalEntries?.GetValueOrDefault("sms text application updates consent") ?? "Yes";
         }
@@ -360,9 +393,11 @@ public sealed record PersonalProfile(
         if ((!normalized.Contains("referred by", StringComparison.OrdinalIgnoreCase) &&
              !normalized.Contains("related to", StringComparison.OrdinalIgnoreCase) &&
              !normalized.Contains("relative", StringComparison.OrdinalIgnoreCase) &&
-             Regex.IsMatch(normalized, @"\b(ex|former|prior|previous|current)\b(?:\s+\w+){0,3}\s+\bemployee\b", RegexOptions.IgnoreCase)) ||
+             (Regex.IsMatch(normalized, @"\b(ex|former|prior|previous|current)\b(?:\s+\w+){0,3}\s+\bemployee\b", RegexOptions.IgnoreCase) ||
+              Regex.IsMatch(normalized, @"\bcurrently\s+(?:an?\s+)?(?:employee|contractor|worker)\b", RegexOptions.IgnoreCase))) ||
             ((normalized.Contains("employed at", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("employed by", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("work at", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("worked at", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("work for", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("worked for", StringComparison.OrdinalIgnoreCase) ||
@@ -392,6 +427,7 @@ public sealed record PersonalProfile(
             normalized.Contains("commute", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("in office", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("days in office", StringComparison.OrdinalIgnoreCase) ||
+            Regex.IsMatch(normalized, @"\b(?:work|come|be)\s+in\s+(?:the\s+|our\s+)?(?:\w+\s+){0,3}office\b", RegexOptions.IgnoreCase) ||
             normalized.Contains("onsite", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("on site", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("headquarters", StringComparison.OrdinalIgnoreCase) ||
@@ -405,6 +441,10 @@ public sealed record PersonalProfile(
         {
             return AdditionalEntries?.GetValueOrDefault("local to the san francisco bay area") ?? "No";
         }
+        if (IsStateSelectionQuestion(normalized))
+        {
+            return ExtractStateName(Residence) ?? AdditionalEntries?.GetValueOrDefault("state") ?? Residence;
+        }
         if (normalized.Contains("currently reside in the united states", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("located in the united states", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("living in the united states", StringComparison.OrdinalIgnoreCase) ||
@@ -416,18 +456,31 @@ public sealed record PersonalProfile(
         }
         if (normalized.Contains("consent to process", StringComparison.OrdinalIgnoreCase))
         {
-            return PrivacyConsent;
+            return PrivacyConsent ?? "Yes";
         }
         if (normalized.Contains("over 18", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("18 or older", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("at least 18", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("18 years old", StringComparison.OrdinalIgnoreCase))
         {
-            return Over18;
+            return Over18 ?? "Yes";
         }
         if (normalized.Contains("non compete", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("noncompete", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("non competition", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("noncompetition", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("non solicitation", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("nonsolicitation", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("restrictive covenant", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("other agreement", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("restrict your employment", StringComparison.OrdinalIgnoreCase))
+            normalized.Contains("restrict your employment", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("restrict your ability to work", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("subject to an agreement", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("subject to any agreement", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("agreement with a former employer", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("agreement with a current or former employer", StringComparison.OrdinalIgnoreCase))
         {
-            return EmploymentRestrictions;
+            return EmploymentRestrictions ?? "No";
         }
         if (normalized.Contains("relative", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("familial", StringComparison.OrdinalIgnoreCase) ||
@@ -466,7 +519,9 @@ public sealed record PersonalProfile(
             return RecentGovernmentEmployment;
         }
         if (normalized.Contains("currently use ai tools", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("use ai tools in work", StringComparison.OrdinalIgnoreCase))
+            normalized.Contains("use ai tools in work", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("how you use ai tools", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("use ai tools today", StringComparison.OrdinalIgnoreCase))
         {
             return AdditionalEntries?.GetValueOrDefault("how you currently use ai tools in work life") ??
                    "I am an advanced AI user and have directly used AI to completely systemize actions and workflows.";
@@ -476,10 +531,29 @@ public sealed record PersonalProfile(
         {
             return AdditionalEntries?.GetValueOrDefault("years of professional backend development experience") ?? "15";
         }
-        if (normalized.Contains("ai agents", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("ai agent", StringComparison.OrdinalIgnoreCase))
+        if ((normalized.Contains("ai agents", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("ai agent", StringComparison.OrdinalIgnoreCase)) &&
+            !normalized.Contains("automated applicant", StringComparison.OrdinalIgnoreCase) &&
+            (normalized.Contains("experience", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("production", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("launch", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("build", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("deploy", StringComparison.OrdinalIgnoreCase)))
         {
             return AiAgentsExperience;
+        }
+        if (normalized.Contains("fraud detection", StringComparison.OrdinalIgnoreCase) ||
+            (normalized.Contains("tofu", StringComparison.OrdinalIgnoreCase) &&
+             normalized.Contains("acknowledge", StringComparison.OrdinalIgnoreCase)))
+        {
+            return AdditionalEntries?.GetValueOrDefault("third party applicant fraud detection platform consent") ?? "Yes";
+        }
+        if (normalized.Contains("portfolio of enterprise federal customers", StringComparison.OrdinalIgnoreCase) ||
+            (normalized.Contains("federal customer", StringComparison.OrdinalIgnoreCase) &&
+             (normalized.Contains("owned", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("portfolio", StringComparison.OrdinalIgnoreCase))))
+        {
+            return AdditionalEntries?.GetValueOrDefault("owned a portfolio of enterprise federal customers") ?? "No";
         }
         if (normalized.Contains("sexual orientation", StringComparison.OrdinalIgnoreCase))
         {
@@ -500,11 +574,20 @@ public sealed record PersonalProfile(
         {
             return HispanicOrLatino ?? "I don't wish to answer";
         }
-        if (normalized.Contains("certify", StringComparison.OrdinalIgnoreCase) &&
-            (normalized.Contains("answers", StringComparison.OrdinalIgnoreCase) ||
-             normalized.Contains("application", StringComparison.OrdinalIgnoreCase)))
+        if ((normalized.Contains("certify", StringComparison.OrdinalIgnoreCase) &&
+             (normalized.Contains("answers", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("application", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("statements", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("true", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("complete", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("accurate", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("truthful", StringComparison.OrdinalIgnoreCase))) ||
+            (normalized.Contains("falsification", StringComparison.OrdinalIgnoreCase) &&
+             normalized.Contains("misrepresentation", StringComparison.OrdinalIgnoreCase)) ||
+            (normalized.Contains("statements made in this application", StringComparison.OrdinalIgnoreCase) &&
+             normalized.Contains("true and complete", StringComparison.OrdinalIgnoreCase)))
         {
-            return ApplicationCertification;
+            return ApplicationCertification ?? "Yes";
         }
         if (ContainsAll(normalized, "linkedin", "profile") || ContainsAll(normalized, "linkedin", "url"))
         {
@@ -515,13 +598,29 @@ public sealed record PersonalProfile(
             }
             return LinkedInUrl;
         }
-        if (ContainsAll(normalized, "ai", "integrity"))
+        if (ContainsAll(normalized, "ai", "integrity") ||
+            (normalized.Contains("without the use of ai", StringComparison.OrdinalIgnoreCase) &&
+             (normalized.Contains("interview", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("assessment", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("confirm", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("responses are your own", StringComparison.OrdinalIgnoreCase))) ||
+            normalized.Contains("confirm that your responses are your own", StringComparison.OrdinalIgnoreCase))
         {
-            return AiIntegrityAgreement;
+            return "Yes";
         }
-        if (normalized.Contains("privacy", StringComparison.OrdinalIgnoreCase))
+        if (normalized.Contains("privacy", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("data protection", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("data transfer", StringComparison.OrdinalIgnoreCase) ||
+            ContainsWord(normalized, "gdpr") ||
+            normalized.Contains("terms of service", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("terms and conditions", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("applicant terms", StringComparison.OrdinalIgnoreCase) ||
+            (ContainsWord(normalized, "consent") &&
+             !normalized.Contains("automated applicant", StringComparison.OrdinalIgnoreCase) &&
+             !normalized.Contains("captcha", StringComparison.OrdinalIgnoreCase) &&
+             !normalized.Contains("human", StringComparison.OrdinalIgnoreCase)))
         {
-            return PrivacyConsent;
+            return PrivacyConsent ?? "Yes";
         }
         if (normalized.Contains("pronoun", StringComparison.OrdinalIgnoreCase))
         {
@@ -549,9 +648,21 @@ public sealed record PersonalProfile(
         }
         if (normalized.Contains("salary", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("compensation", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("pay expectation", StringComparison.OrdinalIgnoreCase))
+            normalized.Contains("pay expectation", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("desired pay", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("expected pay", StringComparison.OrdinalIgnoreCase))
         {
             return SalaryExpectations;
+        }
+        if ((normalized.Contains("authorized to work", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("authorization to work", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("eligible to work", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("allowed to work", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("right to work", StringComparison.OrdinalIgnoreCase)) &&
+            normalized.Contains("without", StringComparison.OrdinalIgnoreCase) &&
+            (normalized.Contains("sponsor", StringComparison.OrdinalIgnoreCase) || ContainsWord(normalized, "visa")))
+        {
+            return AuthorizedToWork ?? Citizenship ?? "Yes";
         }
         if (normalized.Contains("sponsor", StringComparison.OrdinalIgnoreCase) ||
             ContainsWord(normalized, "visa"))
@@ -587,6 +698,10 @@ public sealed record PersonalProfile(
         }
         if (normalized.Contains("about us", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("how did you hear", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("how did you learn about", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("how did you find out about", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("where did you hear", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("where did you learn about", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("referral source", StringComparison.OrdinalIgnoreCase))
         {
             return ReferralSource ?? "LinkedIn";
@@ -613,7 +728,11 @@ public sealed record PersonalProfile(
         if (ContainsWord(normalized, "city") ||
             ContainsWord(normalized, "zip") ||
             ContainsWord(normalized, "location") ||
-            normalized.Contains("residing", StringComparison.OrdinalIgnoreCase))
+            normalized.Contains("residing", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("where do you currently live", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("where do you live", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("where are you currently based", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("where are you based", StringComparison.OrdinalIgnoreCase))
         {
             return Residence;
         }
@@ -624,6 +743,26 @@ public sealed record PersonalProfile(
             normalized.Contains("eeo", StringComparison.OrdinalIgnoreCase))
         {
             return AdditionalEntries?.GetValueOrDefault("default answer for unanswered voluntary eeo questions") ?? "I don't wish to answer";
+        }
+
+        if (AdditionalEntries is not null)
+        {
+            foreach (var (key, value) in AdditionalEntries)
+            {
+                if (key.Length >= 14 &&
+                    normalized.Length >= 14 &&
+                    normalized.Contains(key, StringComparison.OrdinalIgnoreCase))
+                {
+                    return value;
+                }
+                if (normalized.Length >= 16 &&
+                    key.Length >= normalized.Length &&
+                    normalized.Length * 10 >= key.Length * 6 &&
+                    key.Contains(normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    return value;
+                }
+            }
         }
 
         return null;
@@ -694,6 +833,71 @@ public sealed record PersonalProfile(
         }
 
         return await LoadAsync(path);
+    }
+
+    public static bool IsStateSelectionQuestion(string question)
+    {
+        if (string.IsNullOrWhiteSpace(question))
+        {
+            return false;
+        }
+
+        var normalized = Normalize(question);
+        if (ContainsWord(normalized, "city") ||
+            ContainsWord(normalized, "zip") ||
+            normalized.Contains("state specific notices", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("california applicant", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("state whether", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return normalized.Equals("state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("current state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state province", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state of residence", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("what state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("which state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state territory", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("list the state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("select the state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("enter the state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("specify the state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("indicate the state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state that you", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state where you", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state in which you", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state do you", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state will you", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state are you", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state you plan", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state you reside", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state you live", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("state you work", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("u s state", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("us state", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string? TryGetStateAbbreviation(string? stateName)
+    {
+        if (string.IsNullOrWhiteSpace(stateName)) return null;
+        return stateName.Trim().ToLowerInvariant() switch
+        {
+            "alabama" => "AL", "alaska" => "AK", "arizona" => "AZ", "arkansas" => "AR",
+            "california" => "CA", "colorado" => "CO", "connecticut" => "CT", "delaware" => "DE",
+            "district of columbia" => "DC", "florida" => "FL", "georgia" => "GA", "hawaii" => "HI",
+            "idaho" => "ID", "illinois" => "IL", "indiana" => "IN", "iowa" => "IA",
+            "kansas" => "KS", "kentucky" => "KY", "louisiana" => "LA", "maine" => "ME",
+            "maryland" => "MD", "massachusetts" => "MA", "michigan" => "MI", "minnesota" => "MN",
+            "mississippi" => "MS", "missouri" => "MO", "montana" => "MT", "nebraska" => "NE",
+            "nevada" => "NV", "new hampshire" => "NH", "new jersey" => "NJ", "new mexico" => "NM",
+            "new york" => "NY", "north carolina" => "NC", "north dakota" => "ND", "ohio" => "OH",
+            "oklahoma" => "OK", "oregon" => "OR", "pennsylvania" => "PA", "rhode island" => "RI",
+            "south carolina" => "SC", "south dakota" => "SD", "tennessee" => "TN", "texas" => "TX",
+            "utah" => "UT", "vermont" => "VT", "virginia" => "VA", "washington" => "WA",
+            "west virginia" => "WV", "wisconsin" => "WI", "wyoming" => "WY",
+            _ => null
+        };
     }
 
     private static string? ExtractCityName(string? residence)

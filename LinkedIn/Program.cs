@@ -991,7 +991,8 @@ internal static class Program
                 residenceCityStateZip,
                 personalProfile,
                 cancellationToken,
-                tailoredResume?.PdfPath);
+                tailoredResume?.PdfPath,
+                projectRoot);
             if (submitted || ContainsExternalConfirmation(await externalPage.Locator("body").InnerTextAsync()))
             {
                 appliedJobs.Add(jobId);
@@ -1087,7 +1088,8 @@ internal static class Program
         string? residenceCityStateZip,
         PersonalProfile? personalProfile,
         CancellationToken cancellationToken,
-        string? tailoredResumePdfPath = null)
+        string? tailoredResumePdfPath = null,
+        string? projectRoot = null)
     {
         var applyNavigationAttempted = false;
         for (var step = 0; step < 12; step++)
@@ -1097,6 +1099,8 @@ internal static class Program
             {
                 return false;
             }
+
+            await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 2);
 
             if (ContainsExternalConfirmation(await page.Locator("body").InnerTextAsync()))
             {
@@ -1142,13 +1146,52 @@ internal static class Program
                         navigationApplyButtons.Add(button);
                     }
                 }
+                if (navigationApplyButtons.Count == 0)
+                {
+                    var applyLinks = await GetVisibleButtonsAsync(
+                        page.GetByRole(AriaRole.Link, new()
+                        {
+                            NameRegex = new Regex(@"^\s*(?:easy\s+)?apply(?:\s+(?:now|for this job|to this job|online))?\s*$", RegexOptions.IgnoreCase)
+                        }));
+                    navigationApplyButtons.AddRange(applyLinks);
+                }
 
                 if (navigationApplyButtons.Count == 1)
                 {
                     applyNavigationAttempted = true;
-                    Console.WriteLine("  No application fields are present; opening the application form with the Apply button.");
-                    await navigationApplyButtons[0].ClickAsync();
-                    await page.WaitForTimeoutAsync(700);
+                    Console.WriteLine("  No application fields are present; opening the application form with the Apply control.");
+                    var pagesBefore = page.Context.Pages.ToHashSet();
+                    var urlBefore = page.Url;
+                    await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(
+                        page,
+                        navigationApplyButtons[0],
+                        "LinkedIn",
+                        projectRoot,
+                        cancellationToken);
+                    for (var wait = 0; wait < 12; wait++)
+                    {
+                        await page.WaitForTimeoutAsync(400);
+                        var openedTab = page.Context.Pages.FirstOrDefault(p => !pagesBefore.Contains(p) && !p.IsClosed);
+                        if (openedTab is not null)
+                        {
+                            NoTimeoutPlaywright.Configure(openedTab);
+                            page = openedTab;
+                            Console.WriteLine($"  Apply opened a new tab: {page.Url}");
+                            await page.WaitForTimeoutAsync(500);
+                            await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+                            break;
+                        }
+                        if (!string.Equals(page.Url, urlBefore, StringComparison.OrdinalIgnoreCase))
+                        {
+                            await page.WaitForTimeoutAsync(600);
+                            break;
+                        }
+                        var appearedCount = await applicationFieldCandidates.CountAsync();
+                        if (appearedCount > 0)
+                        {
+                            break;
+                        }
+                    }
                     continue;
                 }
 
@@ -1218,7 +1261,12 @@ internal static class Program
                 "Submit application", "Submit", "Apply now", "Send application", "Finish application"]);
             if (submit is not null)
             {
-                await submit.ClickAsync();
+                await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(
+                    page,
+                    submit,
+                    "LinkedIn",
+                    projectRoot,
+                    cancellationToken);
                 for (var confirmationWait = 0; confirmationWait < 10; confirmationWait++)
                 {
                     await page.WaitForTimeoutAsync(500);
@@ -1234,7 +1282,12 @@ internal static class Program
             var next = await FindUniqueVisibleButtonAsync(scope, ["Next", "Continue", "Review", "Proceed"]);
             if (next is not null)
             {
-                await next.ClickAsync();
+                await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(
+                    page,
+                    next,
+                    "LinkedIn",
+                    projectRoot,
+                    cancellationToken);
                 await page.WaitForTimeoutAsync(700);
                 continue;
             }
@@ -1390,41 +1443,7 @@ internal static class Program
 
     private static async Task AcceptCookieBannerAsync(IPage page)
     {
-        var labels = new[] { "Accept all cookies", "Accept all", "Accept cookies", "Accept", "OK", "Ok", "Okay", "I agree" };
-        for (var attempt = 0; attempt < 5; attempt++)
-        {
-            if (page.IsClosed)
-            {
-                return;
-            }
-
-            try
-            {
-                foreach (var label in labels)
-                {
-                    var buttons = await GetVisibleButtonsAsync(
-                        page.GetByRole(AriaRole.Button, new() { Name = label, Exact = true }));
-                    if (buttons.Count == 1)
-                    {
-                        await buttons[0].ClickAsync();
-                        Console.WriteLine($"  Accepted the cookie banner using '{label}'.");
-                        return;
-                    }
-                }
-            }
-            catch (PlaywrightException ex) when (ex.Message.Contains("Execution context was destroyed", StringComparison.OrdinalIgnoreCase) ||
-                                                 ex.Message.Contains("navigation", StringComparison.OrdinalIgnoreCase))
-            {
-                await page.WaitForTimeoutAsync(600);
-                continue;
-            }
-            catch (PlaywrightException)
-            {
-                return;
-            }
-
-            await page.WaitForTimeoutAsync(300);
-        }
+        await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 5);
     }
 
     private static async Task<bool> ScrollResultsAsync(IPage page)
@@ -1861,19 +1880,38 @@ internal static class Program
 
             if (isQuestionPage)
             {
-                Console.WriteLine();
-                Console.WriteLine(
-                    $"Application question(s) detected. The app will wait until the mouse has been still inside this Playwright " +
-                    $"browser page for {ManualAnswerWindow.IdleDuration.TotalSeconds:0} seconds. Any page mouse movement resets " +
-                    "the timer. The app will not edit fields, advance, close this dialog, or move to another listing while waiting:");
-                foreach (var question in applicationQuestions)
+                var fieldsNeedingManualWait = new List<PendingAnswerField>();
+                foreach (var qField in applicationQuestions)
                 {
-                    Console.WriteLine($"  - {question.Question}");
+                    var existingVal = await GetCurrentAnswerAsync(qField);
+                    if (existingVal is not null)
+                    {
+                        continue;
+                    }
+                    var profileAns = personalProfile?.AnswerForQuestion(qField.Question);
+                    if (!string.IsNullOrWhiteSpace(profileAns) ||
+                        (ResidenceQuestion.IsMatch(qField.Question) && !string.IsNullOrWhiteSpace(residenceCityStateZip)))
+                    {
+                        continue;
+                    }
+                    fieldsNeedingManualWait.Add(qField);
                 }
 
-                if (!await WaitForMouseIdleAsync(page, ManualAnswerWindow.IdleDuration, cancellationToken))
+                if (fieldsNeedingManualWait.Count > 0 && !Console.IsInputRedirected)
                 {
-                    return ApplyResult.WaitInterrupted;
+                    Console.WriteLine();
+                    Console.WriteLine(
+                        $"Unanswered application question(s) detected. Waiting until the mouse has been still inside this Playwright " +
+                        $"browser page for {ManualAnswerWindow.IdleDuration.TotalSeconds:0} seconds before prompting:");
+                    foreach (var question in fieldsNeedingManualWait)
+                    {
+                        Console.WriteLine($"  - {question.Question}");
+                    }
+
+                    if (!await WaitForMouseIdleAsync(page, ManualAnswerWindow.IdleDuration, cancellationToken))
+                    {
+                        return ApplyResult.WaitInterrupted;
+                    }
                 }
             }
 
@@ -1953,6 +1991,11 @@ internal static class Program
                         resumeAnswers,
                         resumeText))
                 {
+                    Console.WriteLine($"  Easy Apply needs manual answer for: {pendingQuestion.Question}");
+                    if (Console.IsInputRedirected)
+                    {
+                        return ApplyResult.ManualReviewPending;
+                    }
                     await CloseModalAsync(modal, page);
                     return ApplyResult.UnsupportedQuestion;
                 }
@@ -2092,6 +2135,12 @@ internal static class Program
                         suggestion = new AnswerSuggestion(AnswerSuggestionKind.None, null, 0);
                     }
 
+                    if (browserAnswer is not null)
+                    {
+                        Console.WriteLine($"  Preserving pre-filled LinkedIn answer for \"{field.Question}\": {browserAnswer}");
+                        return true;
+                    }
+
                     Console.WriteLine();
                     Console.WriteLine($"Application question: {field.Question}");
                     if (browserAnswer is not null)
@@ -2168,10 +2217,15 @@ internal static class Program
 
                     var forceManualAnswer = suggestion.Answer is null;
                     var preserveBrowserAnswer = browserAnswer is not null;
-                    if (preserveBrowserAnswer && Console.IsInputRedirected)
+                    if (preserveBrowserAnswer)
                     {
-                        Console.WriteLine($"Preserving pre-filled LinkedIn answer for \"{field.Question}\": {browserAnswer}");
+                        Console.WriteLine($"  Preserving pre-filled LinkedIn answer for \"{field.Question}\": {browserAnswer}");
                         return true;
+                    }
+
+                    if (Console.IsInputRedirected)
+                    {
+                        return false;
                     }
 
                     while (true)
@@ -2345,6 +2399,20 @@ internal static class Program
                             var label = control.Locator("xpath=ancestor::label[1]");
                             visible = await label.CountAsync() > 0 && await label.IsVisibleAsync();
                         }
+                        if (!visible)
+                        {
+                            var controlId = await control.GetAttributeAsync("id");
+                            if (!string.IsNullOrWhiteSpace(controlId))
+                            {
+                                var forLabel = control.Page.Locator($"label[for={JsonSerializer.Serialize(controlId)}]");
+                                visible = await forLabel.CountAsync() > 0 && await forLabel.First.IsVisibleAsync();
+                            }
+                        }
+                        if (!visible && field.Type == "radio")
+                        {
+                            var radioGroup = control.Locator("xpath=ancestor::*[self::fieldset or @role='radiogroup'][1]");
+                            visible = await radioGroup.CountAsync() > 0 && await radioGroup.First.IsVisibleAsync();
+                        }
 
                         if (visible &&
                             string.Equals(
@@ -2388,23 +2456,32 @@ internal static class Program
                     return options;
                 }
 
-            static bool IsAnswerMatch(string answer, string option) =>
-                    answer.Length > 0 &&
-                    (answer == option || option.StartsWith(answer + " ", StringComparison.Ordinal) ||
-                     option.EndsWith(" " + answer, StringComparison.Ordinal));
+            static string NormalizeOrderedOption(string text) =>
+                    Regex.Replace(text ?? "", @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
+
+            static bool IsAnswerMatch(string answer, string option)
+                {
+                    var a = NormalizeOrderedOption(answer);
+                    var o = NormalizeOrderedOption(option);
+                    if (a.Length == 0 || o.Length == 0) return false;
+                    if (a == o || o.StartsWith(a + " ", StringComparison.Ordinal) || o.EndsWith(" " + a, StringComparison.Ordinal)) return true;
+                    if ((a == "yes" || a == "agree") && (o == "yes" || o.StartsWith("yes ") || o == "i agree" || o == "agree" || o == "i confirm" || o == "i acknowledge")) return true;
+                    if (a == "no" && (o == "no" || o.StartsWith("no ") || o.Contains("not a veteran") || o.Contains("not hispanic"))) return true;
+                    var isDeclineA = a.Contains("don t wish") || a.Contains("do not wish") || a.Contains("decline") || a.Contains("prefer not");
+                    var isDeclineO = o.Contains("don t wish") || o.Contains("do not wish") || o.Contains("decline") || o.Contains("prefer not") || o.Contains("choose not");
+                    return isDeclineA && isDeclineO;
+                }
 
             static async Task<bool> ApplyAnswerAsync(PendingAnswerField field, string answer)
                 {
                     if (field.Type == "radio")
                     {
-                        var normalizedAnswer = AnswerMatcher.Normalize(answer);
                         var matches = new List<ILocator>();
                         foreach (var control in field.Controls)
                         {
                             var label = await ReadControlLabelAsync(control);
                             var value = await control.GetAttributeAsync("value") ?? "";
-                            if (IsAnswerMatch(normalizedAnswer, AnswerMatcher.Normalize(label)) ||
-                                IsAnswerMatch(normalizedAnswer, AnswerMatcher.Normalize(value)))
+                            if (IsAnswerMatch(answer, label) || IsAnswerMatch(answer, value))
                             {
                                 matches.Add(control);
                             }
@@ -2416,53 +2493,34 @@ internal static class Program
                         }
 
                         var radio = matches[0];
-                        if (await radio.IsVisibleAsync())
+                        var radioId = await radio.GetAttributeAsync("id");
+                        ILocator? fallbackTarget = string.IsNullOrWhiteSpace(radioId) ? null : radio.Page.Locator($"label[for={JsonSerializer.Serialize(radioId)}]");
+                        if (fallbackTarget is null || await fallbackTarget.CountAsync() == 0)
                         {
-                            await radio.CheckAsync();
-                        }
-                        else
-                        {
-                            var radioId = await radio.GetAttributeAsync("id");
-                            ILocator? clickTarget = null;
-                            var label = radio.Locator("xpath=ancestor::label[1]");
-                            if (await label.CountAsync() > 0 && await label.IsVisibleAsync())
-                            {
-                                clickTarget = label;
-                            }
-                            else if (!string.IsNullOrWhiteSpace(radioId))
-                            {
-                                var forLabel = radio.Page.Locator($"label[for={JsonSerializer.Serialize(radioId)}]");
-                                if (await forLabel.CountAsync() > 0 && await forLabel.First.IsVisibleAsync())
-                                {
-                                    clickTarget = forLabel.First;
+                            // Locate the highest ancestor wrapping ONLY this radio button (handles LinkedIn SDUI wrappers).
+                            var tagged = await radio.EvaluateAsync<bool>(
+                                """
+                                el => {
+                                    document.querySelectorAll("[data-job-applicator-radio-target]").forEach(n => n.removeAttribute("data-job-applicator-radio-target"));
+                                    let best = null;
+                                    let node = el.parentElement;
+                                    for (let depth = 0; node && depth < 4 && node !== document.body; depth++, node = node.parentElement) {
+                                        if (node.querySelectorAll("input[type='radio']").length > 1) break;
+                                        const r = node.getBoundingClientRect();
+                                        if (r.width > 4 && r.height > 4 && (node.innerText || "").trim().length > 0) best = node;
+                                    }
+                                    if (best) { best.setAttribute("data-job-applicator-radio-target", "1"); return true; }
+                                    return false;
                                 }
-                            }
-                            if (clickTarget is null)
-                            {
-                                var parent = radio.Locator("xpath=..");
-                                if (await parent.CountAsync() > 0 && await parent.IsVisibleAsync())
-                                {
-                                    clickTarget = parent;
-                                }
-                            }
-
-                            if (clickTarget is not null)
-                            {
-                                await clickTarget.ClickAsync();
-                            }
-                            else
-                            {
-                                await radio.CheckAsync(new LocatorCheckOptions { Force = true });
-                            }
+                                """);
+                            fallbackTarget = tagged ? radio.Page.Locator("[data-job-applicator-radio-target='1']").First : radio.Locator("xpath=..");
                         }
-
-                        return await radio.IsCheckedAsync();
+                        return await NoTimeoutPlaywright.SafeCheckAsync(radio, fallbackTarget);
                     }
 
                     if (field.Type == "select")
                     {
                         var select = field.Controls[0];
-                        var normalizedAnswer = AnswerMatcher.Normalize(answer);
                         var options = select.Locator("option");
                         var matches = new List<(string? Value, string Label)>();
                         for (var index = 0; index < await options.CountAsync(); index++)
@@ -2470,11 +2528,15 @@ internal static class Program
                             var option = options.Nth(index);
                             var label = (await option.InnerTextAsync()).Trim();
                             var value = await option.GetAttributeAsync("value");
-                            if (IsAnswerMatch(normalizedAnswer, AnswerMatcher.Normalize(label)) ||
-                                IsAnswerMatch(normalizedAnswer, AnswerMatcher.Normalize(value ?? "")))
+                            if (IsAnswerMatch(answer, label) || IsAnswerMatch(answer, value ?? ""))
                             {
                                 matches.Add((value, label));
                             }
+                        }
+                        if (matches.Count > 1)
+                        {
+                            var exact = matches.Where(m => NormalizeOrderedOption(m.Label) == NormalizeOrderedOption(answer)).ToList();
+                            if (exact.Count == 1) matches = exact;
                         }
 
                         if (matches.Count != 1)
@@ -2623,9 +2685,10 @@ internal static class Program
         }
 
         var chosen = radios.Nth(chosenIndex);
-        if (await chosen.IsVisibleAsync())
+        var chosenId = await chosen.GetAttributeAsync("id");
+        var chosenForLabel = string.IsNullOrWhiteSpace(chosenId) ? null : chosen.Page.Locator($"label[for={JsonSerializer.Serialize(chosenId)}]");
+        if (await NoTimeoutPlaywright.SafeCheckAsync(chosen, chosenForLabel))
         {
-            await chosen.CheckAsync();
             return true;
         }
 
@@ -2796,21 +2859,31 @@ internal static class Program
 
     private static async Task<string> ReadControlLabelAsync(ILocator control)
     {
-        var associatedLabels = await control.EvaluateAsync<string>(
-            "element => Array.from(element.labels || []).map(label => label.innerText.trim()).filter(Boolean).join(' ')");
-        if (!string.IsNullOrWhiteSpace(associatedLabels))
-        {
-            return associatedLabels;
-        }
-
-        var label = control.Locator("xpath=ancestor::label[1]");
-        if (await label.CountAsync() > 0)
-        {
-            return await label.InnerTextAsync();
-        }
-
-        var parent = control.Locator("xpath=..");
-        return await parent.CountAsync() > 0 ? await parent.InnerTextAsync() : "";
+        return await control.EvaluateAsync<string>(
+            """
+            element => {
+                const clean = t => (t || "").replace(/\s+/g, " ").trim();
+                const labels = Array.from(element.labels || []).map(l => clean(l.innerText || l.textContent)).filter(Boolean).join(" ");
+                if (labels) return labels;
+                if (element.id) {
+                    const forLbl = document.querySelector(`label[for="${CSS.escape(element.id)}"]`);
+                    if (forLbl && clean(forLbl.innerText)) return clean(forLbl.innerText);
+                }
+                const ancLbl = element.closest("label");
+                if (ancLbl && clean(ancLbl.innerText)) return clean(ancLbl.innerText);
+                if (element.nextElementSibling && clean(element.nextElementSibling.innerText)) {
+                    return clean(element.nextElementSibling.innerText);
+                }
+                let node = element.parentElement;
+                for (let depth = 0; node && depth < 4 && node !== document.body; depth++, node = node.parentElement) {
+                    const radios = node.querySelectorAll("input[type='radio'], input[type='checkbox']");
+                    if (radios.length > 1) break;
+                    const txt = clean(node.innerText || node.textContent);
+                    if (txt) return txt;
+                }
+                return "";
+            }
+            """);
     }
 
     private static bool ContainsAppliedMarker(string text) =>

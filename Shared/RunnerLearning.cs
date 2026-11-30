@@ -41,6 +41,7 @@ public static class NoTimeoutPlaywright
     {
         context.SetDefaultTimeout(0);
         context.SetDefaultNavigationTimeout(0);
+        _ = InstallCursorHighlighterAsync(context);
         foreach (var page in context.Pages)
         {
             Configure(page);
@@ -52,6 +53,160 @@ public static class NoTimeoutPlaywright
     {
         page.SetDefaultTimeout(0);
         page.SetDefaultNavigationTimeout(0);
+        _ = InjectCursorHighlighterIntoPageAsync(page);
+    }
+
+    private const string CursorHighlightScript = """
+        (() => {
+            if (window.__agyCursorHighlightInstalled) return;
+            window.__agyCursorHighlightInstalled = true;
+
+            const ensureElements = () => {
+                const host = document.documentElement || document.body;
+                if (!host) return null;
+
+                let style = document.getElementById('__agy_cursor_style');
+                if (!style) {
+                    style = document.createElement('style');
+                    style.id = '__agy_cursor_style';
+                    style.textContent = `
+                        #__agy_cursor_ring {
+                            position: fixed;
+                            left: -100px;
+                            top: -100px;
+                            width: 28px;
+                            height: 28px;
+                            margin-left: -14px;
+                            margin-top: -14px;
+                            border-radius: 9999px;
+                            border: 3px solid #ff3b30;
+                            background: rgba(255, 214, 10, 0.28);
+                            box-shadow: 0 0 12px rgba(255, 59, 48, 0.85), 0 0 0 2px rgba(255, 255, 255, 0.9);
+                            pointer-events: none !important;
+                            z-index: 2147483647;
+                            transition: transform 0.08s ease-out, left 0.04s linear, top 0.04s linear;
+                        }
+                        #__agy_cursor_ring.__clicking {
+                            transform: scale(0.75);
+                            background: rgba(255, 59, 48, 0.45);
+                        }
+                        .__agy_click_ripple {
+                            position: fixed;
+                            width: 18px;
+                            height: 18px;
+                            margin-left: -9px;
+                            margin-top: -9px;
+                            border-radius: 9999px;
+                            border: 3px solid #ff3b30;
+                            background: rgba(255, 214, 10, 0.45);
+                            pointer-events: none !important;
+                            z-index: 2147483647;
+                            animation: __agy_ripple_anim 0.65s ease-out forwards;
+                        }
+                        @keyframes __agy_ripple_anim {
+                            0% { transform: scale(0.8); opacity: 1; }
+                            100% { transform: scale(3.2); opacity: 0; }
+                        }
+                        .__agy_target_flash {
+                            outline: 3px solid #ff3b30 !important;
+                            outline-offset: 2px !important;
+                            box-shadow: 0 0 14px rgba(255, 59, 48, 0.7) !important;
+                        }
+                    `;
+                    (document.head || host).appendChild(style);
+                }
+
+                let ring = document.getElementById('__agy_cursor_ring');
+                if (!ring) {
+                    ring = document.createElement('div');
+                    ring.id = '__agy_cursor_ring';
+                    host.appendChild(ring);
+                }
+                return ring;
+            };
+
+            const moveRing = (x, y) => {
+                if (typeof x !== 'number' || typeof y !== 'number' || (x === 0 && y === 0)) return;
+                const ring = ensureElements();
+                if (!ring) return;
+                ring.style.left = `${x}px`;
+                ring.style.top = `${y}px`;
+            };
+
+            const spawnRipple = (x, y, target) => {
+                const ring = ensureElements();
+                if (!ring) return;
+                if ((x === 0 && y === 0) && target && typeof target.getBoundingClientRect === 'function') {
+                    const rect = target.getBoundingClientRect();
+                    if (rect.width > 0 || rect.height > 0) {
+                        x = rect.left + rect.width / 2;
+                        y = rect.top + rect.height / 2;
+                    }
+                }
+                moveRing(x, y);
+                ring.classList.add('__clicking');
+                setTimeout(() => ring.classList.remove('__clicking'), 180);
+
+                if (x > 0 || y > 0) {
+                    const ripple = document.createElement('div');
+                    ripple.className = '__agy_click_ripple';
+                    ripple.style.left = `${x}px`;
+                    ripple.style.top = `${y}px`;
+                    (document.documentElement || document.body)?.appendChild(ripple);
+                    setTimeout(() => ripple.remove(), 700);
+                }
+
+                if (target && target.classList && target !== document.documentElement && target !== document.body) {
+                    target.classList.add('__agy_target_flash');
+                    setTimeout(() => target.classList.remove('__agy_target_flash'), 750);
+                }
+            };
+
+            document.addEventListener('pointermove', e => moveRing(e.clientX, e.clientY), true);
+            document.addEventListener('mousemove', e => moveRing(e.clientX, e.clientY), true);
+            document.addEventListener('pointerdown', e => spawnRipple(e.clientX, e.clientY, e.target), true);
+            document.addEventListener('click', e => spawnRipple(e.clientX, e.clientY, e.target), true);
+            document.addEventListener('focusin', e => {
+                const target = e.target;
+                if (!target || typeof target.getBoundingClientRect !== 'function') return;
+                const rect = target.getBoundingClientRect();
+                if (rect.width > 0 || rect.height > 0) {
+                    moveRing(rect.left + rect.width / 2, rect.top + rect.height / 2);
+                }
+            }, true);
+
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', ensureElements, { once: true });
+            } else {
+                ensureElements();
+            }
+        })();
+        """;
+
+    private static async Task InstallCursorHighlighterAsync(IBrowserContext context)
+    {
+        try
+        {
+            await context.AddInitScriptAsync(CursorHighlightScript);
+        }
+        catch (PlaywrightException)
+        {
+        }
+    }
+
+    private static async Task InjectCursorHighlighterIntoPageAsync(IPage page)
+    {
+        if (page.IsClosed)
+        {
+            return;
+        }
+        try
+        {
+            await page.EvaluateAsync(CursorHighlightScript);
+        }
+        catch (PlaywrightException)
+        {
+        }
     }
 
     public static async Task SafeScrollIntoViewAsync(ILocator locator)
@@ -335,6 +490,461 @@ public static class NoTimeoutPlaywright
         {
             return "";
         }
+    }
+
+    public static async Task ClickWithOverlayCheckAsync(
+        IPage page,
+        ILocator target,
+        string? runnerName = null,
+        string? projectRoot = null,
+        CancellationToken cancellationToken = default)
+    {
+        var loggedOverlay = false;
+        while (!page.IsClosed)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 2);
+            await SafeScrollIntoViewAsync(target);
+
+            string? blockerDescription = null;
+            try
+            {
+                blockerDescription = await target.EvaluateAsync<string?>(
+                    """
+                    el => {
+                        if (!el) return null;
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width <= 0 || rect.height <= 0) return null;
+                        const cx = rect.left + rect.width / 2;
+                        const cy = rect.top + rect.height / 2;
+                        if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return null;
+                        const topEl = document.elementFromPoint(cx, cy);
+                        if (!topEl || topEl === el || el.contains(topEl) || topEl.contains(el)) return null;
+                        const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+                        const tag = topEl.tagName ? topEl.tagName.toLowerCase() : 'element';
+                        const id = topEl.id ? `#${topEl.id}` : '';
+                        const cls = typeof topEl.className === 'string' && topEl.className.trim()
+                            ? '.' + topEl.className.trim().split(/\s+/).slice(0, 2).join('.')
+                            : '';
+                        const snippet = clean(topEl.innerText || topEl.getAttribute?.('aria-label') || '').slice(0, 80);
+                        return `${tag}${id}${cls}${snippet ? ` ("${snippet}")` : ''}`;
+                    }
+                    """);
+            }
+            catch (PlaywrightException)
+            {
+                blockerDescription = null;
+            }
+
+            if (string.IsNullOrEmpty(blockerDescription))
+            {
+                await target.ClickAsync();
+                return;
+            }
+
+            var dismissed = await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+            if (dismissed)
+            {
+                await page.WaitForTimeoutAsync(250);
+                continue;
+            }
+
+            if (!loggedOverlay)
+            {
+                loggedOverlay = true;
+                Console.WriteLine(
+                    $"  Click target is covered by an overlay ({blockerDescription}); waiting for the overlay to clear (no timeout)...");
+                if (!string.IsNullOrWhiteSpace(projectRoot) && !string.IsNullOrWhiteSpace(runnerName))
+                {
+                    await DumpPageDiagnosticsAsync(
+                        page,
+                        projectRoot,
+                        runnerName,
+                        $"Click target covered by overlay: {blockerDescription}");
+                }
+            }
+
+            await page.WaitForTimeoutAsync(500);
+        }
+    }
+}
+
+public static class CookieBannerAssistant
+{
+    private static readonly string[] FallbackExactLabels =
+    [
+        "Accept all cookies",
+        "Accept All Cookies",
+        "Accept all",
+        "Accept All",
+        "Allow all cookies",
+        "Allow all",
+        "Accept cookies",
+        "Accept Cookies",
+        "Agree and continue",
+        "Accept & continue",
+        "Accept",
+        "I agree",
+        "I accept",
+        "Got it",
+        "OK",
+        "Ok",
+        "Okay"
+    ];
+
+    public static async Task<bool> DismissIfPresentAsync(IPage page, int maxAttempts = 4, int delayMs = 300)
+    {
+        if (page.IsClosed)
+        {
+            return false;
+        }
+
+        var dismissedAny = false;
+        for (var attempt = 0; attempt < Math.Max(1, maxAttempts); attempt++)
+        {
+            if (page.IsClosed)
+            {
+                return dismissedAny;
+            }
+
+            var dismissedThisPass = false;
+            try
+            {
+                foreach (var frame in page.Frames)
+                {
+                    if (page.IsClosed || frame.IsDetached)
+                    {
+                        continue;
+                    }
+
+                    var clickedLabel = await TryDismissInFrameAsync(frame);
+                    if (!string.IsNullOrWhiteSpace(clickedLabel))
+                    {
+                        Console.WriteLine($"  Dismissed cookie banner using '{clickedLabel}'.");
+                        dismissedAny = true;
+                        dismissedThisPass = true;
+                        await page.WaitForTimeoutAsync(350);
+                        break;
+                    }
+                }
+
+                if (!dismissedThisPass)
+                {
+                    var fallbackLabel = await TryDismissFallbackExactButtonAsync(page);
+                    if (!string.IsNullOrWhiteSpace(fallbackLabel))
+                    {
+                        Console.WriteLine($"  Dismissed cookie banner using '{fallbackLabel}'.");
+                        dismissedAny = true;
+                        dismissedThisPass = true;
+                        await page.WaitForTimeoutAsync(350);
+                    }
+                }
+            }
+            catch (PlaywrightException ex) when (
+                ex.Message.Contains("Execution context was destroyed", StringComparison.OrdinalIgnoreCase) ||
+                ex.Message.Contains("navigation", StringComparison.OrdinalIgnoreCase) ||
+                ex.Message.Contains("Frame was detached", StringComparison.OrdinalIgnoreCase))
+            {
+                await page.WaitForTimeoutAsync(500);
+                continue;
+            }
+            catch (PlaywrightException)
+            {
+                return dismissedAny;
+            }
+
+            if (dismissedThisPass)
+            {
+                // Re-check once in case a second banner layer or delayed overlay appeared.
+                continue;
+            }
+
+            if (dismissedAny)
+            {
+                return true;
+            }
+
+            if (attempt + 1 < maxAttempts)
+            {
+                await page.WaitForTimeoutAsync(delayMs);
+            }
+        }
+
+        return dismissedAny;
+    }
+
+    private static async Task<string?> TryDismissInFrameAsync(IFrame frame)
+    {
+        try
+        {
+            return await frame.EvaluateAsync<string?>(
+                """
+                () => {
+                    const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+                    const isVisible = el => {
+                        if (!el) return false;
+                        const style = window.getComputedStyle(el);
+                        if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) {
+                            return false;
+                        }
+                        const rect = el.getBoundingClientRect();
+                        return rect.width > 1 && rect.height > 1;
+                    };
+                    const isDisabled = el => Boolean(
+                        el.disabled ||
+                        el.getAttribute?.('aria-disabled') === 'true' ||
+                        el.hasAttribute?.('disabled'));
+                    const getLabel = el => clean(
+                        el.innerText ||
+                        el.textContent ||
+                        el.value ||
+                        el.getAttribute?.('aria-label') ||
+                        el.getAttribute?.('title') ||
+                        '');
+
+                    const collectRoots = root => {
+                        const roots = [root];
+                        const queue = [root];
+                        while (queue.length > 0) {
+                            const current = queue.shift();
+                            let elements;
+                            try {
+                                elements = current.querySelectorAll('*');
+                            } catch {
+                                continue;
+                            }
+                            for (const el of elements) {
+                                if (el.shadowRoot) {
+                                    roots.push(el.shadowRoot);
+                                    queue.push(el.shadowRoot);
+                                }
+                            }
+                        }
+                        return roots;
+                    };
+
+                    const queryAllDeep = (roots, selector) => {
+                        const results = [];
+                        for (const root of roots) {
+                            try {
+                                for (const el of root.querySelectorAll(selector)) {
+                                    results.push(el);
+                                }
+                            } catch {
+                            }
+                        }
+                        return results;
+                    };
+
+                    const roots = collectRoots(document);
+
+                    // 1. Known cookie consent manager accept-button selectors (high precision).
+                    const knownSelectors = [
+                        '#onetrust-accept-btn-handler',
+                        '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll',
+                        '#CybotCookiebotDialogBodyButtonAccept',
+                        '#accept-recommended-btn-handler',
+                        '#didomi-notice-agree-button',
+                        'button[data-testid="uc-accept-all-button"]',
+                        'button.osano-cm-accept-all',
+                        'button.osano-cm-accept',
+                        'button.cky-btn-accept',
+                        'button[data-cookiefirst-action="accept"]',
+                        'button[data-tid="banner-accept"]',
+                        '.qc-cmp2-summary-buttons button[mode="primary"]',
+                        '[id*="onetrust" i] button[id*="accept" i]',
+                        '[id*="cookie" i] button[id*="accept" i]',
+                        '[class*="cookie" i] button[class*="accept" i]',
+                        '[id*="consent" i] button[id*="accept" i]',
+                        '[class*="consent" i] button[class*="accept" i]',
+                        'button[data-testid*="cookie" i][data-testid*="accept" i]',
+                        'button[data-testid*="consent" i][data-testid*="accept" i]'
+                    ];
+
+                    for (const selector of knownSelectors) {
+                        const candidates = queryAllDeep(roots, selector).filter(el => isVisible(el) && !isDisabled(el));
+                        if (candidates.length > 0) {
+                            const target = candidates[0];
+                            const label = getLabel(target) || selector;
+                            target.click();
+                            return label;
+                        }
+                    }
+
+                    // 2. Generic visible cookie/consent banner or modal detection (works for custom banners like Playlist/Mindbody).
+                    const blockedContainerPattern = /\b(captcha|recaptcha|hcaptcha|turnstile|cloudflare|verify you are human|confirm you'?re a human|security code|verification code|sign in|log in)\b/i;
+                    const cookieTextPattern = /\b(cookies?|similar tools|tracking technologies|privacy preferences|we value your privacy|your privacy choices|cookie settings|cookie policy)\b/i;
+                    const cookieAttrPattern = /(cookie|consent|gdpr|onetrust|cookiebot|osano|ketch|didomi|transcend|trustarc|privacy-banner|privacy-modal)/i;
+                    const negativeLabelPattern = /\b(settings?|manage|preferences?|customi[sz]e|reject|decline|deny|refuse|necessary only|essential only|opt[\s-]?out|do not sell|policy|policies|privacy|learn more|more info|details|save preferences)\b/i;
+
+                    const exactPriorities = [
+                        /^accept\s+all\s+cookies?$/i,
+                        /^accept\s+all$/i,
+                        /^allow\s+all\s+cookies?$/i,
+                        /^allow\s+all$/i,
+                        /^accept\s+cookies?$/i,
+                        /^agree\s*(?:&|and)\s*(?:continue|close|proceed)$/i,
+                        /^accept\s*(?:&|and)\s*(?:continue|close|proceed)$/i,
+                        /^yes,?\s*i\s*(?:agree|accept)$/i,
+                        /^i\s+accept\s+all$/i,
+                        /^accept$/i,
+                        /^i\s+agree$/i,
+                        /^i\s+accept$/i,
+                        /^agree$/i,
+                        /^got\s+it$/i,
+                        /^ok$/i,
+                        /^okay$/i,
+                        /^i\s+understand$/i,
+                        /^continue$/i
+                    ];
+
+                    const partialPattern = /\b(accept all|allow all|accept cookie|i accept|i agree|got it|agree\s*&|accept\s*&)\b/i;
+
+                    const scoreButton = el => {
+                        const label = getLabel(el);
+                        if (!label || label.length > 48) return -1;
+                        if (negativeLabelPattern.test(label)) return -1;
+                        for (let i = 0; i < exactPriorities.length; i++) {
+                            if (exactPriorities[i].test(label)) {
+                                return 100 - i;
+                            }
+                        }
+                        if (partialPattern.test(label)) {
+                            return 40;
+                        }
+                        return -1;
+                    };
+
+                    const containerCandidates = queryAllDeep(
+                        roots,
+                        '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i], [id*="privacy" i], [class*="privacy" i], [data-testid*="cookie" i], [data-testid*="consent" i], aside, section, footer, div');
+
+                    let bestButton = null;
+                    let bestScore = -1;
+                    let bestArea = Infinity;
+
+                    for (const container of containerCandidates) {
+                        if (!container || container === document.body || container === document.documentElement) continue;
+                        if (!isVisible(container)) continue;
+
+                        const shadow = container.shadowRoot;
+                        const text = clean(
+                            (container.innerText || container.textContent || '') +
+                            (shadow ? ' ' + (shadow.textContent || '') : ''));
+                        if (text.length < 15 || text.length > 2600) continue;
+                        if (blockedContainerPattern.test(text)) continue;
+
+                        const attrs = `${container.id || ''} ${typeof container.className === 'string' ? container.className : ''} ${container.getAttribute?.('aria-label') || ''} ${container.getAttribute?.('data-testid') || ''}`;
+                        const style = window.getComputedStyle(container);
+                        const isOverlayLike =
+                            style.position === 'fixed' ||
+                            style.position === 'sticky' ||
+                            container.getAttribute?.('role') === 'dialog' ||
+                            container.getAttribute?.('role') === 'alertdialog' ||
+                            container.getAttribute?.('aria-modal') === 'true' ||
+                            cookieAttrPattern.test(attrs);
+
+                        if (!isOverlayLike) continue;
+                        if (!cookieTextPattern.test(text) && !cookieAttrPattern.test(attrs)) continue;
+
+                        const rect = container.getBoundingClientRect();
+                        const area = rect.width * rect.height;
+
+                        const clickableSelector = 'button, [role="button"], a, input[type="button"], input[type="submit"]';
+                        const clickables = [
+                            ...container.querySelectorAll(clickableSelector),
+                            ...(shadow ? shadow.querySelectorAll(clickableSelector) : [])
+                        ];
+                        for (const clickable of clickables) {
+                            if (!isVisible(clickable) || isDisabled(clickable)) continue;
+                            // Avoid clicking external policy links unless explicitly button-like with strong accept label
+                            if (clickable.tagName === 'A') {
+                                const href = (clickable.getAttribute('href') || '').trim();
+                                if (href && href !== '#' && !href.startsWith('javascript:') && !clickable.getAttribute('role')) {
+                                    continue;
+                                }
+                            }
+                            const score = scoreButton(clickable);
+                            if (score > bestScore || (score === bestScore && score > 0 && area < bestArea)) {
+                                bestScore = score;
+                                bestArea = area;
+                                bestButton = clickable;
+                            }
+                        }
+                    }
+
+                    if (bestButton && bestScore > 0) {
+                        const label = getLabel(bestButton);
+                        bestButton.click();
+                        return label;
+                    }
+
+                    // 3. Dedicated cookie iframe fallback (when the whole iframe IS the consent dialog).
+                    if (window.self !== window.top) {
+                        const frameText = clean(document.body?.innerText || '');
+                        if (frameText.length >= 15 && frameText.length <= 3500 &&
+                            cookieTextPattern.test(frameText) &&
+                            !blockedContainerPattern.test(frameText)) {
+                            const clickables = queryAllDeep(
+                                roots,
+                                'button, [role="button"], input[type="button"], input[type="submit"]');
+                            for (const clickable of clickables) {
+                                if (!isVisible(clickable) || isDisabled(clickable)) continue;
+                                const score = scoreButton(clickable);
+                                if (score > bestScore) {
+                                    bestScore = score;
+                                    bestButton = clickable;
+                                }
+                            }
+                            if (bestButton && bestScore > 0) {
+                                const label = getLabel(bestButton);
+                                bestButton.click();
+                                return label;
+                            }
+                        }
+                    }
+
+                    return null;
+                }
+                """);
+        }
+        catch (PlaywrightException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<string?> TryDismissFallbackExactButtonAsync(IPage page)
+    {
+        var bodyText = await NoTimeoutPlaywright.SafeGetBodyTextAsync(page);
+        if (!Regex.IsMatch(bodyText, @"\b(cookies?|similar tools|tracking technologies|privacy preferences|cookie settings)\b", RegexOptions.IgnoreCase))
+        {
+            return null;
+        }
+
+        foreach (var label in FallbackExactLabels)
+        {
+            var locator = page.GetByRole(AriaRole.Button, new() { Name = label, Exact = true });
+            var count = await locator.CountAsync();
+            var visibleButtons = new List<ILocator>();
+            for (var index = 0; index < count; index++)
+            {
+                var candidate = locator.Nth(index);
+                if (await candidate.IsVisibleAsync() && await candidate.IsEnabledAsync())
+                {
+                    visibleButtons.Add(candidate);
+                }
+            }
+
+            if (visibleButtons.Count == 1)
+            {
+                await visibleButtons[0].ClickAsync(new LocatorClickOptions { Force = true });
+                return label;
+            }
+        }
+
+        return null;
     }
 }
 

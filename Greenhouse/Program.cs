@@ -172,6 +172,8 @@ internal static class Program
                             continue;
                         }
 
+                        await CookieBannerAssistant.DismissIfPresentAsync(jobPage, maxAttempts: 3);
+
                         var applyControls = await FindVisibleApplyControlsAsync(jobPage);
                         var hasInlineForm = await HasVisibleApplicationFormAsync(jobPage);
                         IPage? applicationPage = null;
@@ -192,7 +194,12 @@ internal static class Program
                         {
                             Console.WriteLine("Opening the unique Apply control. The app will fill recognized fields and submit when required fields are valid.");
                             var pagesBeforeApply = context.Pages.ToHashSet();
-                            await applyControls[0].ClickAsync();
+                            await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(
+                                jobPage,
+                                applyControls[0],
+                                "Greenhouse",
+                                projectRoot,
+                                cancellation.Token);
                             await jobPage.WaitForTimeoutAsync(1000);
                             applicationPopup = context.Pages.FirstOrDefault(page => !pagesBeforeApply.Contains(page));
                             if (applicationPopup is not null)
@@ -227,6 +234,7 @@ internal static class Program
                                 continue;
                             }
 
+                            await CookieBannerAssistant.DismissIfPresentAsync(applicationPage, maxAttempts: 3);
                             await SelectLinkedInReferralAsync(applicationPage);
                             await CheckGdprConsentIfPresentAsync(applicationPage);
                             var effectiveResumeText = tailoredResume?.MarkdownText ?? resumeText;
@@ -387,11 +395,7 @@ internal static class Program
 
     private static async Task<bool> PrepareGreenhouseSignInAsync(IPage page, PersonalProfile? personalProfile)
     {
-        var cookieButtons = page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^ok$", RegexOptions.IgnoreCase) });
-        if (await cookieButtons.CountAsync() == 1 && await cookieButtons.First.IsVisibleAsync())
-        {
-            await cookieButtons.First.ClickAsync();
-        }
+        await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
 
         if (!page.Url.Contains("/users/sign_in", StringComparison.OrdinalIgnoreCase))
         {
@@ -483,9 +487,10 @@ internal static class Program
         {
             filledCount += await FillLabeledBooleanComboboxAsync(
                 page,
-                label => label.Contains("located in the united states", StringComparison.OrdinalIgnoreCase) ||
-                         label.Contains("reside in the united states", StringComparison.OrdinalIgnoreCase) ||
-                         (label.Contains("united states", StringComparison.OrdinalIgnoreCase) && label.Contains("located", StringComparison.OrdinalIgnoreCase)),
+                label => !PersonalProfile.IsStateSelectionQuestion(label) &&
+                         (label.Contains("located in the united states", StringComparison.OrdinalIgnoreCase) ||
+                          label.Contains("reside in the united states", StringComparison.OrdinalIgnoreCase) ||
+                          (label.Contains("united states", StringComparison.OrdinalIgnoreCase) && label.Contains("located", StringComparison.OrdinalIgnoreCase))),
                 usLocationAnswer,
                 "US location");
         }
@@ -926,6 +931,10 @@ internal static class Program
     {
         var normalized = Regex.Replace(label, @"[^\p{L}\p{N}]+", " ").Trim();
         return normalized.Contains("how did you hear", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("how did you learn about", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("how did you find out about", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("where did you hear", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("where did you learn about", StringComparison.OrdinalIgnoreCase) ||
                normalized.Contains("referral source", StringComparison.OrdinalIgnoreCase);
     }
 

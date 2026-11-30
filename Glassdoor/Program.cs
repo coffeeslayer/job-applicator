@@ -163,6 +163,7 @@ internal static class Program
                         activePage = jobPage;
                         await jobPage.GotoAsync(listing.Url, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
                         await jobPage.WaitForTimeoutAsync(800);
+                        await CookieBannerAssistant.DismissIfPresentAsync(jobPage, maxAttempts: 3);
                         if (ShouldSkipApplicationUrl(jobPage.Url))
                         {
                             Console.WriteLine($"Skipping excluded application URL after navigation: {jobPage.Url}");
@@ -183,7 +184,12 @@ internal static class Program
 
                             Console.WriteLine("Opening the unique Apply control. The app will fill recognized fields and submit when required fields are valid.");
                             var pagesBeforeApply = context.Pages.ToHashSet();
-                            await applyControls[0].ClickAsync();
+                            await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(
+                                jobPage,
+                                applyControls[0],
+                                "Glassdoor",
+                                projectRoot,
+                                cancellation.Token);
                             await jobPage.WaitForTimeoutAsync(800);
                             applicationPopup = context.Pages.FirstOrDefault(page => !pagesBeforeApply.Contains(page));
                             if (applicationPopup is not null)
@@ -197,6 +203,8 @@ internal static class Program
                                 Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
                                 continue;
                             }
+
+                            await CookieBannerAssistant.DismissIfPresentAsync(applicationPage, maxAttempts: 3);
 
                             var effectiveResumeText = tailoredResume?.MarkdownText ?? resumeText;
                             var outcome = await CompleteApplicationAsync(
@@ -606,24 +614,7 @@ internal static class Program
 
     private static async Task AcceptCookiesIfPresentAsync(IPage page)
     {
-        var acceptButtons = page.GetByRole(
-            AriaRole.Button,
-            new() { NameRegex = new Regex(@"^\s*(accept all|accept|ok)\s*$", RegexOptions.IgnoreCase) });
-        var visible = await GetVisibleLocatorsAsync(acceptButtons);
-        if (visible.Count != 1)
-        {
-            return;
-        }
-
-        try
-        {
-            await visible[0].ClickAsync();
-            Console.WriteLine("Accepted the cookie prompt.");
-        }
-        catch (PlaywrightException ex)
-        {
-            Console.WriteLine($"Could not accept cookies ({ex.Message}); continuing.");
-        }
+        await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 4);
     }
 
     private static bool IsMatchesPage(string url) =>

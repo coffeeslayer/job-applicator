@@ -950,7 +950,7 @@ public sealed class ResumeTailorService : IAsyncDisposable, IDisposable
         ownsPlaywright = sharedPlaywright is null;
         httpClient = new HttpClient
         {
-            Timeout = TimeSpan.FromSeconds(90)
+            Timeout = TimeSpan.FromSeconds(60)
         };
     }
 
@@ -1097,7 +1097,16 @@ public sealed class ResumeTailorService : IAsyncDisposable, IDisposable
             cache[cacheKey] = artifact;
             return artifact;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            Console.WriteLine($"  Resume tailoring timed out waiting for {configuration.ProviderDisplayName}; falling back to default Resume.pdf.");
+            return null;
+        }
+        catch (Exception ex)
         {
             Console.WriteLine($"  Resume tailoring failed ({ex.Message}); falling back to default Resume.pdf.");
             return null;

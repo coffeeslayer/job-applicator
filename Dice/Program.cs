@@ -366,26 +366,7 @@ internal static class Program
 
     private static async Task AcceptCookiesIfPresentAsync(IPage page)
     {
-        var acceptButtons = page.GetByRole(
-            AriaRole.Button,
-            new() { NameRegex = new Regex(@"^\s*Accept all\s*$", RegexOptions.IgnoreCase) });
-        var visible = await GetVisibleLocatorsAsync(acceptButtons);
-        if (visible.Count == 1)
-        {
-            try
-            {
-                await visible[0].ClickAsync();
-                Console.WriteLine("Accepted all cookies.");
-            }
-            catch (PlaywrightException ex)
-            {
-                Console.WriteLine($"Could not accept cookies ({ex.Message}); continuing.");
-            }
-        }
-        else
-        {
-            Console.WriteLine("Cookie consent button not available; continuing.");
-        }
+        await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 4);
     }
 
     private static async Task WaitForSignInAsync(IPage page, string repositoryRoot, CancellationToken cancellationToken)
@@ -556,6 +537,7 @@ internal static class Program
             Console.WriteLine($"Skipping excluded application URL: {page.Url}");
             return false;
         }
+        await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
 
         // Wait for React to hydrate either the Easy Apply button or an Applied indicator.
         var applyAction = page.Locator("[data-testid='apply-button']");
@@ -608,7 +590,12 @@ internal static class Program
 
         var effectiveResumeText = tailoredResume?.MarkdownText ?? resumeText;
         Console.WriteLine($"Clicking '{applyText}'...");
-        await visibleApplyActions[0].ClickAsync();
+        await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(
+            page,
+            visibleApplyActions[0],
+            "Dice",
+            repositoryRoot,
+            cancellationToken);
         await ClickSubmitOrAnswerQuestionsAsync(page, job, personalProfile, localModel, effectiveResumeText, repositoryRoot, cancellationToken, tailoredResume?.PdfPath);
         return await WaitForApplicationSuccessAsync(page, job, repositoryRoot, cancellationToken);
     }
