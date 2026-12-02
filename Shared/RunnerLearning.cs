@@ -3,6 +3,385 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 
+public static class ExcludedJobTitleFilter
+{
+    private static readonly Regex ExcludedKeywordPattern = new(
+        @"\b(?:" +
+        @"data|scientists?|databases?|advisors?|interns?|android|ios|grads?|tooling|" +
+        @"machine\s+learning|security|threats?|response|ops|directors?|managers?|" +
+        @"designers?|strategy|junior|quality|assurance|qa|legal|researchers?|" +
+        @"dev\s*ops|growth|cad|python|aws|games?|head" +
+        @")\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static string? FindExcludedKeyword(string? jobTitle)
+    {
+        if (string.IsNullOrWhiteSpace(jobTitle))
+        {
+            return null;
+        }
+
+        var match = ExcludedKeywordPattern.Match(jobTitle);
+        return match.Success ? match.Value : null;
+    }
+}
+
+public static class RemoteLocationFilter
+{
+    private static readonly Regex PlainRemoteOnlyPattern = new(
+        @"^(?:fully\s+|100%\s+)?remote(?:\s+only)?$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex UsTokenPattern = new(
+        @"\b(?:us|usa|united\s+states)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ExcludedUsPattern = new(
+        @"\b(?:outside|non|except|excluding|not\s+in)\s+(?:the\s+)?(?:us|usa|united\s+states)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex RemoteFirstCompanyNoise = new(
+        @"\bremote[\s-]*first(?:\s+company)?\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static bool IsEligibleRemoteLabel(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+        {
+            return false;
+        }
+
+        if (RemoteFirstCompanyNoise.IsMatch(label))
+        {
+            return false;
+        }
+
+        var canonical = Regex.Replace(label, @"\bU\.S\.A\.?", "USA", RegexOptions.IgnoreCase);
+        canonical = Regex.Replace(canonical, @"\bU\.S\.?", "US", RegexOptions.IgnoreCase);
+        var normalized = Regex.Replace(canonical, @"[^\p{L}\p{N}%]+", " ").Trim();
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return false;
+        }
+
+        if (PlainRemoteOnlyPattern.IsMatch(normalized))
+        {
+            return true;
+        }
+
+        return Regex.IsMatch(normalized, @"\bremote\b", RegexOptions.IgnoreCase) &&
+               UsTokenPattern.IsMatch(normalized) &&
+               !ExcludedUsPattern.IsMatch(normalized);
+    }
+
+    public static bool IsEligibleRemoteLocationText(string? locationText)
+    {
+        if (string.IsNullOrWhiteSpace(locationText))
+        {
+            return false;
+        }
+
+        if (IsEligibleRemoteLabel(locationText))
+        {
+            return true;
+        }
+
+        var segments = Regex.Split(locationText, @"[\r\n;|•]+");
+        foreach (var segment in segments)
+        {
+            if (IsEligibleRemoteLabel(segment))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static string? ExtractRemoteLabelFromCardText(string? cardText)
+    {
+        if (string.IsNullOrWhiteSpace(cardText))
+        {
+            return null;
+        }
+
+        var cleaned = RemoteFirstCompanyNoise.Replace(cardText, " ");
+        var match = Regex.Match(
+            cleaned,
+            @"\b(?:" +
+            @"(?:fully\s+|100%\s+)?remote(?:\s+(?:only|within|in|[-–—/|,:(])?\s*(?:the\s+)?(?:u\.?\s*s\.?a?\.?|united\s+states|uk|united\s+kingdom|canada|europe|eu|emea|apac|latam|worldwide|global|anywhere|australia|germany|france|india|ireland|mexico|brazil|spain|poland|netherlands|singapore|israel|japan)(?:\s+and\s+[a-z]+)?(?:\s+only)?\)?)?|" +
+            @"(?:u\.?\s*s\.?a?\.?|united\s+states)\s*\(?\s*remote\s*\)?" +
+            @")\b",
+            RegexOptions.IgnoreCase);
+        return match.Success ? Regex.Replace(match.Value, @"\s+", " ").Trim() : null;
+    }
+}
+
+public static class MinimumSalaryFilter
+{
+    public const decimal MinimumAnnualSalaryUsd = 180_000m;
+    private const decimal AnnualWorkHours = 2_080m;
+
+    private static readonly Regex NonUsdCurrencyMarker = new(
+        @"[£€₹¥]|\b(?:GBP|EUR|CAD|AUD|NZD|INR|CHF|SGD|HKD)\b|\b(?:CA|AU|NZ|SG|HK)\$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex NoiseContextPattern = new(
+        @"\b(?:series\s+[a-f]|seed\s+round|raised|funding|valuation|revenue|arr\b|market\s+cap|stipend|sign[\s-]?on|signing\s+bonus|relocation|reimbursement|401\s*\(?k\)?|tuition|learning\s+budget|wellness\s+budget|home\s+office|equipment\s+budget|referral\s+bonus|perk|grant)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex HourlyRangeOrSinglePattern = new(
+        @"(?<![A-Za-z0-9])(?<prefix>(?:US|USD)\s*)?\$\s*(?<min>\d{2,3}(?:\.\d{1,2})?)\s*(?:(?:/\s*(?:hr|hour)|per\s+hour)\s*)?(?:[-–—]|to)\s*(?:\$\s*)?(?<max>\d{2,3}(?:\.\d{1,2})?)\s*(?:/\s*(?:hr|hour)|per\s+hour|hourly)\b|" +
+        @"(?<![A-Za-z0-9])(?<prefix>(?:US|USD)\s*)?\$\s*(?<single>\d{2,3}(?:\.\d{1,2})?)\s*(?:/\s*(?:hr|hour)|per\s+hour|hourly)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex AnnualRangePattern = new(
+        @"(?<![A-Za-z0-9])(?<prefix>(?:CA|AU|NZ|SG|HK|US|USD)\s*)?\$\s*(?<min>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?<minSuffix>[kKmM])?(?:\s*/\s*(?:yr|year|annum))?\s*(?:[-–—]|to)\s*(?:(?:CA|AU|NZ|SG|HK|US|USD)\s*)?\$?\s*(?<max>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?<maxSuffix>[kKmM])?(?:\s*(?:/\s*(?:yr|year|annum)|per\s+year|annually|USD|CAD|AUD|GBP|EUR))?",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex AnnualSinglePattern = new(
+        @"(?<![A-Za-z0-9])(?<prefix>(?:CA|AU|NZ|SG|HK|US|USD)\s*)?\$\s*(?<val>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?<suffix>[kKmM])?\s*(?:/\s*(?:yr|year|annum)|per\s+year|annually)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex LabeledSingleAnnualPattern = new(
+        @"\b(?:base\s+salary|salary|compensation|pay|starting\s+at|up\s+to|minimum\s+of|from)\b[^$\r\n]{0,35}(?<![A-Za-z0-9])(?<prefix>(?:CA|AU|NZ|SG|HK|US|USD)\s*)?\$\s*(?<val>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?<suffix>[kKmM])?\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static bool MeetsMinimumSalary(string? text, out decimal minSalaryUsd, out string matchedSnippet)
+    {
+        if (TryExtractMinimumSalaryFromText(text, out minSalaryUsd, out matchedSnippet))
+        {
+            return minSalaryUsd >= MinimumAnnualSalaryUsd;
+        }
+
+        minSalaryUsd = 0m;
+        matchedSnippet = "";
+        return false;
+    }
+
+    public static bool TryParseMinimumSalaryUsd(string? salaryText, out decimal minSalaryUsd)
+    {
+        minSalaryUsd = 0m;
+        if (string.IsNullOrWhiteSpace(salaryText))
+        {
+            return false;
+        }
+
+        if (NonUsdCurrencyMarker.IsMatch(salaryText) &&
+            !Regex.IsMatch(salaryText, @"\bUSD\b", RegexOptions.IgnoreCase))
+        {
+            return false;
+        }
+
+        var hourlyMatches = HourlyRangeOrSinglePattern.Matches(salaryText);
+        if (hourlyMatches.Count > 0)
+        {
+            var hourlyValues = new List<decimal>();
+            foreach (Match hm in hourlyMatches)
+            {
+                if (TryParseHourlyMatch(hm, out var annualFromHourly))
+                {
+                    hourlyValues.Add(annualFromHourly);
+                }
+            }
+            if (hourlyValues.Count > 0)
+            {
+                minSalaryUsd = hourlyValues.Min();
+                return true;
+            }
+        }
+
+        var matches = Regex.Matches(
+            salaryText,
+            @"(?<![A-Za-z0-9])\$\s*(?<num>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?<suffix>[kKmM])?\b");
+        if (matches.Count == 0)
+        {
+            return false;
+        }
+
+        var values = new List<decimal>();
+        foreach (Match m in matches)
+        {
+            if (TryParseScaledAmount(m.Groups["num"].Value, m.Groups["suffix"].Value, out var value) &&
+                value >= 30_000m && value <= 2_000_000m)
+            {
+                values.Add(value);
+            }
+        }
+
+        if (values.Count == 0)
+        {
+            return false;
+        }
+
+        minSalaryUsd = values.Min();
+        return true;
+    }
+
+    public static bool TryExtractMinimumSalaryFromText(string? fullText, out decimal minSalaryUsd, out string matchedSnippet)
+    {
+        minSalaryUsd = 0m;
+        matchedSnippet = "";
+        if (string.IsNullOrWhiteSpace(fullText))
+        {
+            return false;
+        }
+
+        var candidates = new List<(decimal MinAnnual, string Snippet)>();
+
+        foreach (Match m in AnnualRangePattern.Matches(fullText))
+        {
+            if (IsNonUsdPrefix(m.Groups["prefix"].Value) || IsNonUsdContext(fullText, m.Index, m.Length))
+            {
+                continue;
+            }
+            if (IsNoiseContext(fullText, m.Index, m.Length))
+            {
+                continue;
+            }
+
+            var minSuffix = m.Groups["minSuffix"].Value;
+            var maxSuffix = m.Groups["maxSuffix"].Value;
+            // Handle shorthand like "$180 - $220k" where only the upper bound carries the "k" suffix.
+            var effectiveMinSuffix = string.IsNullOrEmpty(minSuffix) && !string.IsNullOrEmpty(maxSuffix)
+                ? maxSuffix
+                : minSuffix;
+
+            if (!TryParseScaledAmount(m.Groups["min"].Value, effectiveMinSuffix, out var low) ||
+                !TryParseScaledAmount(m.Groups["max"].Value, maxSuffix, out var high))
+            {
+                continue;
+            }
+
+            if (low < 30_000m || high > 2_000_000m || high < low)
+            {
+                continue;
+            }
+
+            candidates.Add((low, Regex.Replace(m.Value, @"\s+", " ").Trim()));
+        }
+
+        foreach (Match m in HourlyRangeOrSinglePattern.Matches(fullText))
+        {
+            if (IsNonUsdContext(fullText, m.Index, m.Length) || IsNoiseContext(fullText, m.Index, m.Length))
+            {
+                continue;
+            }
+
+            if (TryParseHourlyMatch(m, out var annualFromHourly))
+            {
+                candidates.Add((annualFromHourly, Regex.Replace(m.Value, @"\s+", " ").Trim()));
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            foreach (Match m in AnnualSinglePattern.Matches(fullText))
+            {
+                if (IsNonUsdPrefix(m.Groups["prefix"].Value) || IsNonUsdContext(fullText, m.Index, m.Length) || IsNoiseContext(fullText, m.Index, m.Length))
+                {
+                    continue;
+                }
+                if (TryParseScaledAmount(m.Groups["val"].Value, m.Groups["suffix"].Value, out var value) &&
+                    value >= 30_000m && value <= 2_000_000m)
+                {
+                    candidates.Add((value, Regex.Replace(m.Value, @"\s+", " ").Trim()));
+                }
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            foreach (Match m in LabeledSingleAnnualPattern.Matches(fullText))
+            {
+                if (IsNonUsdPrefix(m.Groups["prefix"].Value) || IsNonUsdContext(fullText, m.Index, m.Length) || IsNoiseContext(fullText, m.Index, m.Length))
+                {
+                    continue;
+                }
+                if (TryParseScaledAmount(m.Groups["val"].Value, m.Groups["suffix"].Value, out var value) &&
+                    value >= 30_000m && value <= 2_000_000m)
+                {
+                    candidates.Add((value, Regex.Replace(m.Value, @"\s+", " ").Trim()));
+                }
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return false;
+        }
+
+        var lowest = candidates.OrderBy(c => c.MinAnnual).First();
+        minSalaryUsd = lowest.MinAnnual;
+        matchedSnippet = lowest.Snippet;
+        return true;
+    }
+
+    private static bool TryParseHourlyMatch(Match m, out decimal annualUsd)
+    {
+        annualUsd = 0m;
+        var raw = !string.IsNullOrEmpty(m.Groups["min"].Value)
+            ? m.Groups["min"].Value
+            : m.Groups["single"].Value;
+        if (!decimal.TryParse(raw, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var hourly))
+        {
+            return false;
+        }
+        if (hourly < 15m || hourly > 500m)
+        {
+            return false;
+        }
+        annualUsd = hourly * AnnualWorkHours;
+        return true;
+    }
+
+    private static bool TryParseScaledAmount(string rawNum, string suffix, out decimal value)
+    {
+        value = 0m;
+        var cleaned = (rawNum ?? "").Replace(",", "", StringComparison.Ordinal);
+        if (!decimal.TryParse(cleaned, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out value))
+        {
+            return false;
+        }
+
+        if (suffix.Equals("k", StringComparison.OrdinalIgnoreCase))
+        {
+            value *= 1_000m;
+        }
+        else if (suffix.Equals("m", StringComparison.OrdinalIgnoreCase))
+        {
+            value *= 1_000_000m;
+        }
+        return value > 0;
+    }
+
+    private static bool IsNonUsdPrefix(string? prefix)
+    {
+        if (string.IsNullOrWhiteSpace(prefix))
+        {
+            return false;
+        }
+        return !Regex.IsMatch(prefix.Trim(), @"^US(?:D)?$", RegexOptions.IgnoreCase);
+    }
+
+    private static bool IsNonUsdContext(string text, int index, int length)
+    {
+        var start = Math.Max(0, index - 16);
+        var end = Math.Min(text.Length, index + length + 16);
+        var window = text[start..end];
+        return NonUsdCurrencyMarker.IsMatch(window) &&
+               !Regex.IsMatch(window, @"\bUSD\b", RegexOptions.IgnoreCase);
+    }
+
+    private static bool IsNoiseContext(string text, int index, int length)
+    {
+        var start = Math.Max(0, index - 45);
+        var end = Math.Min(text.Length, index + length + 35);
+        var window = text[start..end];
+        return NoiseContextPattern.IsMatch(window);
+    }
+}
+
 public enum LearnedActionKind
 {
     Apply,

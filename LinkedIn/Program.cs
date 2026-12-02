@@ -568,6 +568,17 @@ internal static class Program
                     continue;
                 }
 
+                var selectedDetailText = await ReadSelectedJobDetailTextAsync(page);
+                if (!MinimumSalaryFilter.MeetsMinimumSalary(selectedDetailText, out var verifiedMinSalary, out var verifiedSalarySnippet))
+                {
+                    var reason = verifiedMinSalary > 0
+                        ? $"{verifiedSalarySnippet} (min ${verifiedMinSalary:N0})"
+                        : "no USD salary listed";
+                    Console.WriteLine($"  Skipping listing without >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({reason}): {title}");
+                    continue;
+                }
+                Console.WriteLine($"  Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (min ${verifiedMinSalary:N0})");
+
                 TailoredResumeArtifact? tailoredResume = null;
                 async Task<TailoredResumeArtifact?> EnsureTailoredResumeAsync()
                 {
@@ -842,6 +853,49 @@ internal static class Program
     }
 
     private sealed record JobListing(string Identity, string? JobId, ILocator Card);
+
+    private static async Task<string> ReadSelectedJobDetailTextAsync(IPage page)
+    {
+        if (page.IsClosed)
+        {
+            return "";
+        }
+
+        try
+        {
+            return await page.EvaluateAsync<string>(
+                """
+                () => {
+                    const selectors = [
+                        '.jobs-search__job-details',
+                        '.jobs-details__main-content',
+                        '.job-view-layout',
+                        'main .scaffold-layout__detail'
+                    ];
+                    for (const selector of selectors) {
+                        const node = document.querySelector(selector);
+                        if (node) {
+                            const rect = node.getBoundingClientRect();
+                            if (rect.width > 0 && rect.height > 0 && (node.innerText || '').trim().length > 80) {
+                                return node.innerText;
+                            }
+                        }
+                    }
+                    const rightBlocks = Array.from(document.querySelectorAll('section, article, main > div'))
+                        .filter(el => {
+                            const rect = el.getBoundingClientRect();
+                            return rect.width > 200 && rect.height > 150 && rect.left >= window.innerWidth * 0.34;
+                        })
+                        .sort((a, b) => (b.innerText || '').length - (a.innerText || '').length);
+                    return rightBlocks.length > 0 ? (rightBlocks[0].innerText || '') : '';
+                }
+                """) ?? "";
+        }
+        catch (PlaywrightException)
+        {
+            return "";
+        }
+    }
 
     private static async Task<List<ILocator>> GetVisibleButtonsAsync(ILocator buttons)
     {
@@ -1848,7 +1902,8 @@ internal static class Program
                 if (type == "checkbox")
                 {
                     var labelText = await ReadControlLabelAsync(input);
-                    if (Regex.IsMatch(labelText, @"follow.*company|company.*follow", RegexOptions.IgnoreCase))
+                    var checkboxId = await input.GetAttributeAsync("id") ?? "";
+                    if (IsFollowCompanyCheckbox(labelText, checkboxId))
                     {
                         continue;
                     }
@@ -1899,19 +1954,15 @@ internal static class Program
 
                 if (fieldsNeedingManualWait.Count > 0 && !Console.IsInputRedirected)
                 {
+                    Console.Write("\a");
                     Console.WriteLine();
-                    Console.WriteLine(
-                        $"Unanswered application question(s) detected. Waiting until the mouse has been still inside this Playwright " +
-                        $"browser page for {ManualAnswerWindow.IdleDuration.TotalSeconds:0} seconds before prompting:");
+                    Console.WriteLine("===============================================================");
+                    Console.WriteLine("[ACTION REQUIRED] Unanswered LinkedIn Easy Apply question(s):");
                     foreach (var question in fieldsNeedingManualWait)
                     {
                         Console.WriteLine($"  - {question.Question}");
                     }
-
-                    if (!await WaitForMouseIdleAsync(page, ManualAnswerWindow.IdleDuration, cancellationToken))
-                    {
-                        return ApplyResult.WaitInterrupted;
-                    }
+                    Console.WriteLine("===============================================================");
                 }
             }
 
@@ -2001,10 +2052,16 @@ internal static class Program
                 }
             }
 
-            var submitButton = modal.GetByRole(AriaRole.Button, new() { Name = "Submit application" });
-            if (await submitButton.CountAsync() > 0 && await submitButton.IsVisibleAsync())
+            if (reviewReached || Regex.IsMatch(modalText, @"\breview (your )?application\b", RegexOptions.IgnoreCase))
             {
-                if (!reviewReached)
+                await ScrollModalToBottomAsync(modal);
+                await page.WaitForTimeoutAsync(200);
+            }
+
+            var submitButton = modal.GetByRole(AriaRole.Button, new() { Name = "Submit application" });
+            if (await submitButton.CountAsync() > 0 && await submitButton.First.IsVisibleAsync())
+            {
+                if (!reviewReached && !Regex.IsMatch(modalText, @"\breview (your )?application\b", RegexOptions.IgnoreCase))
                 {
                     await CloseModalAsync(modal, page);
                     return ApplyResult.UnsupportedDialog;
@@ -2334,6 +2391,11 @@ internal static class Program
                         if (!sensitive)
                         {
                             await confirmedAnswers.AddAndSaveAsync(confirmedAnswersPath, field.Question, answer);
+                            if (personalProfile is not null &&
+                                await personalProfile.SaveLearnedAnswerAsync(field.Question, answer))
+                            {
+                                Console.WriteLine("Saved reusable answer to personal.md.");
+                            }
                         }
 
                         return true;
@@ -2477,13 +2539,20 @@ internal static class Program
                     if (field.Type == "radio")
                     {
                         var matches = new List<ILocator>();
-                        foreach (var control in field.Controls)
+                        if (PersonalProfile.IsReferralSourceQuestion(field.Question) && field.Controls.Count > 0)
                         {
-                            var label = await ReadControlLabelAsync(control);
-                            var value = await control.GetAttributeAsync("value") ?? "";
-                            if (IsAnswerMatch(answer, label) || IsAnswerMatch(answer, value))
+                            matches.Add(field.Controls[0]);
+                        }
+                        else
+                        {
+                            foreach (var control in field.Controls)
                             {
-                                matches.Add(control);
+                                var label = await ReadControlLabelAsync(control);
+                                var value = await control.GetAttributeAsync("value") ?? "";
+                                if (IsAnswerMatch(answer, label) || IsAnswerMatch(answer, value))
+                                {
+                                    matches.Add(control);
+                                }
                             }
                         }
 
@@ -2523,20 +2592,46 @@ internal static class Program
                         var select = field.Controls[0];
                         var options = select.Locator("option");
                         var matches = new List<(string? Value, string Label)>();
-                        for (var index = 0; index < await options.CountAsync(); index++)
+                        if (PersonalProfile.IsReferralSourceQuestion(field.Question))
                         {
-                            var option = options.Nth(index);
-                            var label = (await option.InnerTextAsync()).Trim();
-                            var value = await option.GetAttributeAsync("value");
-                            if (IsAnswerMatch(answer, label) || IsAnswerMatch(answer, value ?? ""))
+                            for (var index = 0; index < await options.CountAsync(); index++)
                             {
+                                var option = options.Nth(index);
+                                if (await option.IsDisabledAsync())
+                                {
+                                    continue;
+                                }
+                                var label = (await option.InnerTextAsync()).Trim();
+                                var value = await option.GetAttributeAsync("value");
+                                var normLabel = NormalizeOrderedOption(label);
+                                if (string.IsNullOrWhiteSpace(normLabel) ||
+                                    string.IsNullOrWhiteSpace(value) ||
+                                    normLabel is "select" or "select one" or "select an option" or "please select" or
+                                        "please select one" or "choose" or "choose one" or "choose an option")
+                                {
+                                    continue;
+                                }
                                 matches.Add((value, label));
+                                break;
                             }
                         }
-                        if (matches.Count > 1)
+                        else
                         {
-                            var exact = matches.Where(m => NormalizeOrderedOption(m.Label) == NormalizeOrderedOption(answer)).ToList();
-                            if (exact.Count == 1) matches = exact;
+                            for (var index = 0; index < await options.CountAsync(); index++)
+                            {
+                                var option = options.Nth(index);
+                                var label = (await option.InnerTextAsync()).Trim();
+                                var value = await option.GetAttributeAsync("value");
+                                if (IsAnswerMatch(answer, label) || IsAnswerMatch(answer, value ?? ""))
+                                {
+                                    matches.Add((value, label));
+                                }
+                            }
+                            if (matches.Count > 1)
+                            {
+                                var exact = matches.Where(m => NormalizeOrderedOption(m.Label) == NormalizeOrderedOption(answer)).ToList();
+                                if (exact.Count == 1) matches = exact;
+                            }
                         }
 
                         if (matches.Count != 1)
@@ -2612,9 +2707,14 @@ internal static class Program
                     return true;
                 }
 
-            if (await submitButton.CountAsync() > 0 && await submitButton.IsVisibleAsync())
+            if (await submitButton.CountAsync() > 0 && await submitButton.First.IsVisibleAsync())
             {
-                return await WaitForManualSubmissionAsync(modal, page, cancellationToken);
+                if (IsDiagnosticRun)
+                {
+                    return await WaitForManualSubmissionAsync(modal, page, cancellationToken);
+                }
+
+                return await SubmitEasyApplyReviewAsync(modal, submitButton.First, page, cancellationToken);
             }
 
             var reviewButton = modal.GetByRole(AriaRole.Button, new() { Name = "Review", Exact = true });
@@ -2707,6 +2807,150 @@ internal static class Program
         }
 
         return false;
+    }
+
+    private static bool IsFollowCompanyCheckbox(string labelText, string checkboxId) =>
+        checkboxId.Contains("follow-company", StringComparison.OrdinalIgnoreCase) ||
+        Regex.IsMatch(
+            labelText ?? "",
+            @"follow.*(?:company|stay up to date|their page)|company.*follow",
+            RegexOptions.IgnoreCase);
+
+    private static async Task ScrollModalToBottomAsync(ILocator modal)
+    {
+        try
+        {
+            await modal.EvaluateAsync(
+                """
+                root => {
+                    const scrollTarget = el => {
+                        if (el && el.scrollHeight > el.clientHeight + 5) {
+                            el.scrollTop = el.scrollHeight;
+                        }
+                    };
+                    scrollTarget(root);
+                    for (const child of root.querySelectorAll('*')) {
+                        const style = window.getComputedStyle(child);
+                        if ((style.overflowY === 'auto' || style.overflowY === 'scroll') && child.scrollHeight > child.clientHeight + 5) {
+                            child.scrollTop = child.scrollHeight;
+                        }
+                    }
+                }
+                """);
+        }
+        catch (PlaywrightException)
+        {
+        }
+    }
+
+    private static async Task UncheckFollowCompanyCheckboxAsync(ILocator modal, IPage page)
+    {
+        try
+        {
+            var checkboxes = modal.Locator("input[type='checkbox']");
+            var count = await checkboxes.CountAsync();
+            for (var i = 0; i < count; i++)
+            {
+                var checkbox = checkboxes.Nth(i);
+                var labelText = await ReadControlLabelAsync(checkbox);
+                var checkboxId = await checkbox.GetAttributeAsync("id") ?? "";
+                if (!IsFollowCompanyCheckbox(labelText, checkboxId))
+                {
+                    continue;
+                }
+
+                await NoTimeoutPlaywright.SafeScrollIntoViewAsync(checkbox);
+                if (!await checkbox.IsCheckedAsync())
+                {
+                    Console.WriteLine($"  '{labelText}' is already unchecked.");
+                    continue;
+                }
+
+                // Prefer clicking the visible associated label first (handles LinkedIn custom checkboxes cleanly).
+                var uncheckedOk = false;
+                if (!string.IsNullOrWhiteSpace(checkboxId))
+                {
+                    var forLabel = page.Locator($"label[for={JsonSerializer.Serialize(checkboxId)}]");
+                    if (await forLabel.CountAsync() > 0 && await forLabel.First.IsVisibleAsync())
+                    {
+                        await NoTimeoutPlaywright.SafeScrollIntoViewAsync(forLabel.First);
+                        await forLabel.First.ClickAsync(new LocatorClickOptions { Force = true });
+                        uncheckedOk = !await checkbox.IsCheckedAsync();
+                    }
+                }
+
+                if (!uncheckedOk)
+                {
+                    var ancestorLabel = checkbox.Locator("xpath=ancestor::label[1]");
+                    if (await ancestorLabel.CountAsync() > 0 && await ancestorLabel.First.IsVisibleAsync())
+                    {
+                        await NoTimeoutPlaywright.SafeScrollIntoViewAsync(ancestorLabel.First);
+                        await ancestorLabel.First.ClickAsync(new LocatorClickOptions { Force = true });
+                        uncheckedOk = !await checkbox.IsCheckedAsync();
+                    }
+                }
+
+                if (!uncheckedOk)
+                {
+                    await checkbox.UncheckAsync(new LocatorUncheckOptions { Force = true });
+                    uncheckedOk = !await checkbox.IsCheckedAsync();
+                }
+
+                if (uncheckedOk)
+                {
+                    Console.WriteLine($"  Unchecked '{labelText}'.");
+                }
+                else
+                {
+                    Console.WriteLine($"  Could not uncheck '{labelText}'; continuing to submit.");
+                }
+            }
+        }
+        catch (PlaywrightException ex)
+        {
+            Console.WriteLine($"  Could not adjust Follow company checkbox ({ex.Message}); continuing.");
+        }
+    }
+
+    private static async Task<ApplyResult> SubmitEasyApplyReviewAsync(
+        ILocator modal,
+        ILocator submitButton,
+        IPage page,
+        CancellationToken cancellationToken)
+    {
+        await ScrollModalToBottomAsync(modal);
+        await page.WaitForTimeoutAsync(250);
+        await UncheckFollowCompanyCheckboxAsync(modal, page);
+        await ScrollModalToBottomAsync(modal);
+        await NoTimeoutPlaywright.SafeScrollIntoViewAsync(submitButton);
+        await page.WaitForTimeoutAsync(200);
+
+        Console.WriteLine("  Clicking 'Submit application'...");
+        await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, submitButton, "LinkedIn", null, cancellationToken);
+
+        for (var check = 0; check < 20; check++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (page.IsClosed)
+            {
+                return ApplyResult.ManualReviewPending;
+            }
+
+            var bodyText = await NoTimeoutPlaywright.SafeGetBodyTextAsync(page);
+            var modalVisible = await modal.IsVisibleAsync();
+            var modalConfirms = modalVisible && ContainsConfirmation(await modal.InnerTextAsync());
+            if (modalConfirms || ContainsConfirmation(bodyText))
+            {
+                Console.WriteLine("  Application submission was confirmed.");
+                await CloseCompletedModalAsync(modal, page);
+                return ApplyResult.Submitted;
+            }
+
+            await page.WaitForTimeoutAsync(500);
+        }
+
+        Console.WriteLine("  Submission confirmation was not detected automatically after clicking Submit application.");
+        return await WaitForManualSubmissionAsync(modal, page, cancellationToken);
     }
 
     private static async Task<ApplyResult> WaitForManualSubmissionAsync(

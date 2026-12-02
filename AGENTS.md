@@ -1,7 +1,7 @@
 # Workspace Rules — Job Applicator
 
 ## Browser Lifecycle & Timeout Policy (All Applications)
-- **Applies to every application in this repository**: `Dice`, `Greenhouse`, `LinkedIn`, `Glassdoor`, and any shared Playwright helpers under `Shared/`.
+- **Applies to every application in this repository**: `Dice`, `Greenhouse`, `LinkedIn`, `WorkAtAStartup`, `RemoteSource`, `ZipRecruiter`, and any shared Playwright helpers under `Shared/`.
 - **Never timeout and close the browser**:
   - Always disable Playwright default action and navigation timeouts (`SetDefaultTimeout(0)` and `SetDefaultNavigationTimeout(0)`) on every `IBrowserContext` and every `IPage` (including popups/newly opened tabs via `context.Page`).
   - Do not add hard wall-clock timeouts or deadlines that abort sign-in, page loads, wizard navigation, form filling, or submission confirmation and exit or close the browser.

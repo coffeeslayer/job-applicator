@@ -316,6 +316,16 @@ public static class ExternalApplicationFormAssistant
             effectiveResumePath,
             replaceExisting: hasTailoredOverride);
         var unansweredQuestions = new List<string>();
+        var promptedQuestions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bellRung = false;
+        Action ringBell = () =>
+        {
+            if (!bellRung)
+            {
+                Console.Write("\a");
+                bellRung = true;
+            }
+        };
 
         var choiceFields = formRoot.Locator("input[type='radio'], input[type='checkbox'], input[type='file']");
         var handledRadioGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -450,11 +460,27 @@ public static class ExternalApplicationFormAssistant
 
                 if (!answered)
                 {
-                    if (radioOptions.Count > 0)
+                    if (await TryPromptAndApplyRadioGroupAsync(
+                            formRoot,
+                            choice,
+                            name,
+                            question,
+                            radioOptions,
+                            personalProfile,
+                            promptedQuestions,
+                            ringBell))
                     {
-                        Console.WriteLine($"  Choices for \"{question}\": {string.Join(" | ", radioOptions)}");
+                        draftedCount++;
+                        answered = true;
                     }
-                    unansweredQuestions.Add(question);
+                    else
+                    {
+                        if (radioOptions.Count > 0)
+                        {
+                            Console.WriteLine($"  Choices for \"{question}\": {string.Join(" | ", radioOptions)}");
+                        }
+                        unansweredQuestions.Add(question);
+                    }
                 }
             }
             else if (choiceType == "checkbox")
@@ -509,7 +535,21 @@ public static class ExternalApplicationFormAssistant
                 }
                 else if (isRequired)
                 {
-                    unansweredQuestions.Add(question);
+                    var checkboxResolved = await TryPromptAndApplyCheckboxAsync(
+                        formRoot,
+                        choice,
+                        question,
+                        personalProfile,
+                        promptedQuestions,
+                        ringBell);
+                    if (checkboxResolved == true)
+                    {
+                        draftedCount++;
+                    }
+                    else if (checkboxResolved is null)
+                    {
+                        unansweredQuestions.Add(question);
+                    }
                 }
             }
             else if (choiceType == "file")
@@ -622,10 +662,17 @@ public static class ExternalApplicationFormAssistant
             if (!string.IsNullOrWhiteSpace(explicitProfileAnswer))
             {
                 // FillPersonalProfileFieldsAsync already attempted to fill this field. If it is
-                // still blank here and required, report it as unanswered rather than silently skipping.
+                // still blank here and required, prompt interactively (e.g., dropdown choices didn't match) or report unanswered.
                 if (isFieldRequired && !string.IsNullOrWhiteSpace(question))
                 {
-                    unansweredQuestions.Add(question);
+                    if (await TryPromptAndApplyFieldAsync(page, field, type, question, personalProfile, promptedQuestions, ringBell))
+                    {
+                        draftedCount++;
+                    }
+                    else
+                    {
+                        unansweredQuestions.Add(question);
+                    }
                 }
                 continue;
             }
@@ -649,8 +696,15 @@ public static class ExternalApplicationFormAssistant
             {
                 if (isFieldRequired && !string.IsNullOrWhiteSpace(question))
                 {
-                    Console.WriteLine($"  Leaving high-impact field for manual input: {question}");
-                    unansweredQuestions.Add(question);
+                    if (await TryPromptAndApplyFieldAsync(page, field, type, question, personalProfile, promptedQuestions, ringBell))
+                    {
+                        draftedCount++;
+                    }
+                    else
+                    {
+                        Console.WriteLine($"  Leaving high-impact field for manual input: {question}");
+                        unansweredQuestions.Add(question);
+                    }
                 }
                 continue;
             }
@@ -659,8 +713,15 @@ public static class ExternalApplicationFormAssistant
             {
                 if (isFieldRequired)
                 {
-                    unansweredQuestions.Add(question);
-                    Console.WriteLine($"  This field type needs your input: {question}");
+                    if (await TryPromptAndApplyFieldAsync(page, field, type, question, personalProfile, promptedQuestions, ringBell))
+                    {
+                        draftedCount++;
+                    }
+                    else
+                    {
+                        unansweredQuestions.Add(question);
+                        Console.WriteLine($"  This field type needs your input: {question}");
+                    }
                 }
                 continue;
             }
@@ -668,8 +729,15 @@ public static class ExternalApplicationFormAssistant
             {
                 if (isFieldRequired)
                 {
-                    unansweredQuestions.Add(question);
-                    Console.WriteLine($"  No local model is configured for: {question}");
+                    if (await TryPromptAndApplyFieldAsync(page, field, type, question, personalProfile, promptedQuestions, ringBell))
+                    {
+                        draftedCount++;
+                    }
+                    else
+                    {
+                        unansweredQuestions.Add(question);
+                        Console.WriteLine($"  No local model is configured for: {question}");
+                    }
                 }
                 continue;
             }
@@ -687,6 +755,12 @@ public static class ExternalApplicationFormAssistant
                 cancellationToken);
             if (draft is null)
             {
+                if (isFieldRequired &&
+                    await TryPromptAndApplyFieldAsync(page, field, type, question, personalProfile, promptedQuestions, ringBell))
+                {
+                    draftedCount++;
+                    continue;
+                }
                 Console.WriteLine($"  No resume-grounded local draft for: {question}");
                 unansweredQuestions.Add(question);
                 continue;
@@ -708,6 +782,12 @@ public static class ExternalApplicationFormAssistant
                 var matchingOption = await FindMatchingSelectOptionAsync(field, answer);
                 if (matchingOption is null)
                 {
+                    if (isFieldRequired &&
+                        await TryPromptAndApplyFieldAsync(page, field, type, question, personalProfile, promptedQuestions, ringBell))
+                    {
+                        draftedCount++;
+                        continue;
+                    }
                     Console.WriteLine("  The answer does not match an available option; leaving the field unchanged.");
                     var choices = await GetSelectOptionsAsync(field);
                     if (choices.Count > 0)
@@ -728,6 +808,406 @@ public static class ExternalApplicationFormAssistant
         }
 
         return new ExternalDraftResult(draftedCount, unansweredQuestions.Distinct(StringComparer.Ordinal).ToList());
+    }
+
+    private static bool HasHumanVerificationChoices(IReadOnlyList<string> choices) =>
+        choices.Any(c => Regex.IsMatch(
+            c ?? "",
+            @"\b(?:i\s+am\s+a\s+human|i\s+am\s+an?\s+(?:ai|bot)|automated\s+program|not\s+a\s+(?:bot|robot))\b",
+            RegexOptions.IgnoreCase));
+
+    private static bool ShouldPromptInteractively(string? question) =>
+        !Console.IsInputRedirected &&
+        !string.IsNullOrWhiteSpace(question) &&
+        PersonalProfile.ShouldSaveAnswerToPersonalMarkdown(question, "Yes");
+
+    private static string? PromptUserForAnswer(
+        string question,
+        IReadOnlyList<string> choices,
+        Action ringBell)
+    {
+        var cleanQuestion = PersonalProfile.SanitizeQuestionKeyForMarkdown(question);
+        if (string.IsNullOrWhiteSpace(cleanQuestion))
+        {
+            cleanQuestion = question.Trim();
+        }
+
+        ringBell();
+        Console.WriteLine();
+        Console.WriteLine("===============================================================");
+        Console.WriteLine($"Application question: {cleanQuestion}");
+        Console.WriteLine("No matching confirmed answer was found.");
+        if (choices.Count > 0)
+        {
+            Console.WriteLine("Available choices:");
+            for (var i = 0; i < choices.Count; i++)
+            {
+                Console.WriteLine($"  {i + 1}. {choices[i]}");
+            }
+            Console.Write("Enter your answer (choice number or text; leave blank to skip): ");
+        }
+        else
+        {
+            Console.Write("Enter your answer (or leave blank to skip): ");
+        }
+
+        var entered = Console.ReadLine();
+        if (string.IsNullOrWhiteSpace(entered))
+        {
+            return null;
+        }
+
+        var trimmed = entered.Trim();
+        if (choices.Count > 0 &&
+            int.TryParse(trimmed, out var choiceNumber) &&
+            choiceNumber >= 1 &&
+            choiceNumber <= choices.Count)
+        {
+            return choices[choiceNumber - 1];
+        }
+
+        return trimmed;
+    }
+
+    private static async Task SaveInteractiveAnswerAsync(PersonalProfile? personalProfile, string question, string answer)
+    {
+        var saved = personalProfile is not null
+            ? await personalProfile.SaveLearnedAnswerAsync(question, answer)
+            : await PersonalProfile.SaveLearnedAnswerToFileAsync(
+                PersonalProfile.FindPath(Environment.CurrentDirectory, AppContext.BaseDirectory),
+                question,
+                answer);
+        if (saved)
+        {
+            Console.WriteLine("  Saved answer to personal.md.");
+        }
+    }
+
+    private static async Task<bool> TryPromptAndApplyRadioGroupAsync(
+        ILocator formRoot,
+        ILocator choice,
+        string name,
+        string question,
+        List<string> radioOptions,
+        PersonalProfile? personalProfile,
+        HashSet<string> promptedQuestions,
+        Action ringBell)
+    {
+        if (!ShouldPromptInteractively(question) || HasHumanVerificationChoices(radioOptions))
+        {
+            return false;
+        }
+
+        var key = PersonalProfile.SanitizeQuestionKeyForMarkdown(question);
+        if (!promptedQuestions.Add(key))
+        {
+            return false;
+        }
+
+        await NoTimeoutPlaywright.SafeScrollIntoViewAsync(choice);
+        while (true)
+        {
+            var userAnswer = PromptUserForAnswer(question, radioOptions, ringBell);
+            if (string.IsNullOrWhiteSpace(userAnswer))
+            {
+                return false;
+            }
+
+            ILocator radios;
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                radios = formRoot.Locator($"input[type='radio'][name={JsonSerializer.Serialize(name)}]");
+            }
+            else
+            {
+                var groupContainer = choice.Locator("xpath=ancestor::*[self::fieldset or @role='radiogroup' or @role='group'][1]");
+                radios = await groupContainer.CountAsync() > 0
+                    ? groupContainer.First.Locator("input[type='radio']")
+                    : choice;
+            }
+
+            var radioCount = await radios.CountAsync();
+            for (var rIdx = 0; rIdx < radioCount; rIdx++)
+            {
+                var radio = radios.Nth(rIdx);
+                var optLabel = await GetRadioOptionLabelAsync(radio);
+                var optValue = (await radio.GetAttributeAsync("value") ?? "").Trim();
+                var optAria = (await radio.GetAttributeAsync("aria-label") ?? "").Trim();
+                var primaryLabel = !string.IsNullOrWhiteSpace(optLabel) ? optLabel
+                    : !string.IsNullOrWhiteSpace(optAria) ? optAria
+                    : optValue;
+                if (AnswersEqual(userAnswer, primaryLabel) ||
+                    string.Equals(userAnswer, primaryLabel, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (await CheckRadioOrLabelAsync(formRoot, radio))
+                    {
+                        Console.WriteLine($"  Selected '{primaryLabel}' for '{question}'.");
+                        await SaveInteractiveAnswerAsync(personalProfile, question, primaryLabel);
+                        return true;
+                    }
+                }
+            }
+
+            Console.WriteLine("  That answer did not match one of the available choices. Try a choice number/text or leave blank to skip.");
+        }
+    }
+
+    private static async Task<bool?> TryPromptAndApplyCheckboxAsync(
+        ILocator formRoot,
+        ILocator checkbox,
+        string question,
+        PersonalProfile? personalProfile,
+        HashSet<string> promptedQuestions,
+        Action ringBell)
+    {
+        if (!ShouldPromptInteractively(question))
+        {
+            return null;
+        }
+
+        var key = PersonalProfile.SanitizeQuestionKeyForMarkdown(question);
+        if (!promptedQuestions.Add(key))
+        {
+            return null;
+        }
+
+        await NoTimeoutPlaywright.SafeScrollIntoViewAsync(checkbox);
+        var userAnswer = PromptUserForAnswer(question, ["Yes", "No"], ringBell);
+        if (string.IsNullOrWhiteSpace(userAnswer))
+        {
+            return null;
+        }
+
+        if (userAnswer.Equals("Yes", StringComparison.OrdinalIgnoreCase) ||
+            userAnswer.Equals("Agree", StringComparison.OrdinalIgnoreCase) ||
+            userAnswer.Equals("True", StringComparison.OrdinalIgnoreCase))
+        {
+            if (await CheckRadioOrLabelAsync(formRoot, checkbox))
+            {
+                Console.WriteLine($"  Checked '{question}'.");
+                await SaveInteractiveAnswerAsync(personalProfile, question, "Yes");
+                return true;
+            }
+            return null;
+        }
+
+        if (userAnswer.Equals("No", StringComparison.OrdinalIgnoreCase) ||
+            userAnswer.Equals("False", StringComparison.OrdinalIgnoreCase))
+        {
+            await SaveInteractiveAnswerAsync(personalProfile, question, "No");
+            return false;
+        }
+
+        return null;
+    }
+
+    private static async Task<bool> TryPromptAndApplyFieldAsync(
+        IPage page,
+        ILocator field,
+        string type,
+        string question,
+        PersonalProfile? personalProfile,
+        HashSet<string> promptedQuestions,
+        Action ringBell)
+    {
+        if (!ShouldPromptInteractively(question))
+        {
+            return false;
+        }
+
+        var key = PersonalProfile.SanitizeQuestionKeyForMarkdown(question);
+        if (!promptedQuestions.Add(key))
+        {
+            return false;
+        }
+
+        await NoTimeoutPlaywright.SafeScrollIntoViewAsync(field);
+        var isCombobox = string.Equals(await field.GetAttributeAsync("role"), "combobox", StringComparison.OrdinalIgnoreCase);
+
+        if (type == "select")
+        {
+            var choices = await GetSelectOptionsAsync(field);
+            if (HasHumanVerificationChoices(choices))
+            {
+                return false;
+            }
+            while (true)
+            {
+                var userAnswer = PromptUserForAnswer(question, choices, ringBell);
+                if (string.IsNullOrWhiteSpace(userAnswer))
+                {
+                    return false;
+                }
+
+                var matchingOption = await FindMatchingSelectOptionAsync(field, userAnswer);
+                if (matchingOption is not null)
+                {
+                    await field.SelectOptionAsync(matchingOption.Value.Value);
+                    await field.EvaluateAsync(
+                        "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
+                        userAnswer);
+                    Console.WriteLine($"  Selected '{userAnswer}' for '{question}'.");
+                    await SaveInteractiveAnswerAsync(personalProfile, question, userAnswer);
+                    return true;
+                }
+
+                Console.WriteLine("  That answer did not match an available dropdown option. Try a choice number/text or leave blank to skip.");
+            }
+        }
+
+        if (isCombobox)
+        {
+            try
+            {
+                var controlContainer = field.Locator("xpath=ancestor::*[contains(@class, 'select__control')][1]");
+                var clickTarget = await controlContainer.CountAsync() > 0 ? controlContainer.First : field;
+                await NoTimeoutPlaywright.SafeScrollIntoViewAsync(clickTarget);
+                await clickTarget.ClickAsync();
+                await page.WaitForTimeoutAsync(250);
+
+                var options = page.Locator("[role='option'], .select__option, div[class*='-option']");
+                var visibleChoices = new List<string>();
+                for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
+                {
+                    var opt = options.Nth(optionIndex);
+                    if (!await opt.IsVisibleAsync())
+                    {
+                        continue;
+                    }
+                    var label = Regex.Replace(await opt.InnerTextAsync(), @"\s+", " ").Trim();
+                    if (!IsPlaceholderOptionText(label))
+                    {
+                        visibleChoices.Add(label);
+                    }
+                }
+
+                if (HasHumanVerificationChoices(visibleChoices))
+                {
+                    try { await page.Keyboard.PressAsync("Escape"); } catch { }
+                    await DismissLoseProgressDialogIfPresentAsync(page);
+                    return false;
+                }
+
+                while (true)
+                {
+                    var userAnswer = PromptUserForAnswer(question, visibleChoices, ringBell);
+                    if (string.IsNullOrWhiteSpace(userAnswer))
+                    {
+                        try { await page.Keyboard.PressAsync("Escape"); } catch { }
+                        await DismissLoseProgressDialogIfPresentAsync(page);
+                        return false;
+                    }
+
+                    if (visibleChoices.Count == 0)
+                    {
+                        await field.FillAsync(userAnswer);
+                        await page.WaitForTimeoutAsync(500);
+                    }
+                    else
+                    {
+                        // Switching focus to the terminal to type blurs Chrome and closes React-Select menus;
+                        // re-open the combobox if no options are currently visible.
+                        var hasVisibleOption = false;
+                        for (var checkIdx = 0; checkIdx < await options.CountAsync(); checkIdx++)
+                        {
+                            if (await options.Nth(checkIdx).IsVisibleAsync())
+                            {
+                                hasVisibleOption = true;
+                                break;
+                            }
+                        }
+                        if (!hasVisibleOption)
+                        {
+                            await NoTimeoutPlaywright.SafeScrollIntoViewAsync(clickTarget);
+                            await clickTarget.ClickAsync();
+                            await page.WaitForTimeoutAsync(250);
+                        }
+                    }
+
+                    ILocator? matchedOption = null;
+                    string? matchedLabel = null;
+                    for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
+                    {
+                        var opt = options.Nth(optionIndex);
+                        if (!await opt.IsVisibleAsync())
+                        {
+                            continue;
+                        }
+                        var label = Regex.Replace(await opt.InnerTextAsync(), @"\s+", " ").Trim();
+                        if (string.Equals(label, userAnswer, StringComparison.OrdinalIgnoreCase) ||
+                            AnswersEqual(userAnswer, label))
+                        {
+                            matchedOption = opt;
+                            matchedLabel = label;
+                            break;
+                        }
+                    }
+
+                    if (matchedOption is not null)
+                    {
+                        await matchedOption.ClickAsync();
+                        await field.EvaluateAsync(
+                            "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
+                            matchedLabel ?? userAnswer);
+                        Console.WriteLine($"  Selected '{matchedLabel ?? userAnswer}' for '{question}'.");
+                        await SaveInteractiveAnswerAsync(personalProfile, question, matchedLabel ?? userAnswer);
+                        return true;
+                    }
+
+                    if (visibleChoices.Count == 0)
+                    {
+                        await field.EvaluateAsync(
+                            "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
+                            userAnswer);
+                        Console.WriteLine($"  Filled '{question}'.");
+                        await SaveInteractiveAnswerAsync(personalProfile, question, userAnswer);
+                        return true;
+                    }
+
+                    Console.WriteLine("  That answer did not match an available option. Try a choice number/text or leave blank to skip.");
+                }
+            }
+            catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+            {
+                Console.WriteLine($"  Could not apply combobox answer for \"{question}\": {ex.Message}");
+                await DismissLoseProgressDialogIfPresentAsync(page);
+                return false;
+            }
+        }
+
+        if (type is "text" or "email" or "tel" or "textarea" or "number" or "url" or "date")
+        {
+            var userAnswer = PromptUserForAnswer(question, [], ringBell);
+            if (string.IsNullOrWhiteSpace(userAnswer))
+            {
+                return false;
+            }
+
+            try
+            {
+                var valueToFill = type == "number"
+                    ? Regex.Replace(userAnswer, @"[^\d.\-]", "")
+                    : userAnswer;
+                if (string.IsNullOrWhiteSpace(valueToFill))
+                {
+                    return false;
+                }
+                await field.FillAsync(valueToFill);
+                await field.EvaluateAsync(
+                    "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
+                    valueToFill);
+                Console.WriteLine($"  Filled '{question}'.");
+                await SaveInteractiveAnswerAsync(personalProfile, question, userAnswer);
+                return true;
+            }
+            catch (PlaywrightException ex)
+            {
+                Console.WriteLine($"  Could not fill \"{question}\": {ex.Message}");
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private static async Task<int> FillPersonalProfileFieldsAsync(
@@ -783,6 +1263,7 @@ public static class ExternalApplicationFormAssistant
 
             var group = formRoot.Locator("input[type='radio']");
             var matches = new List<ILocator>();
+            var isReferralSource = PersonalProfile.IsReferralSourceQuestion(question);
             for (var optionIndex = 0; optionIndex < await group.CountAsync(); optionIndex++)
             {
                 var option = group.Nth(optionIndex);
@@ -790,6 +1271,16 @@ public static class ExternalApplicationFormAssistant
                 var optionName = string.IsNullOrWhiteSpace(optionRawName) ? $"radio-{optionIndex}" : optionRawName;
                 if (!string.Equals(optionName, name, StringComparison.Ordinal))
                 {
+                    continue;
+                }
+
+                if (isReferralSource)
+                {
+                    if (!await option.IsDisabledAsync())
+                    {
+                        matches.Add(option);
+                        break;
+                    }
                     continue;
                 }
 
@@ -909,7 +1400,9 @@ public static class ExternalApplicationFormAssistant
             if (tag == "select")
             {
                 var effectiveAnswer = answer;
-                var option = await FindMatchingSelectOptionAsync(field, effectiveAnswer);
+                var option = PersonalProfile.IsReferralSourceQuestion(question)
+                    ? await FindFirstSelectableOptionAsync(field)
+                    : await FindMatchingSelectOptionAsync(field, effectiveAnswer);
                 if (option is null &&
                     question.Contains("clearance", StringComparison.OrdinalIgnoreCase) &&
                     !string.IsNullOrWhiteSpace(profile.ClearanceLevel))
@@ -944,6 +1437,7 @@ public static class ExternalApplicationFormAssistant
                     await page.WaitForTimeoutAsync(250);
 
                     var effectiveComboAnswer = answer;
+                    var isReferralSource = PersonalProfile.IsReferralSourceQuestion(question);
                     var options = page.Locator("[role='option'], .select__option, div[class*='-option']");
                     var matchingOptions = new List<ILocator>();
                     var availableOptions = new List<string>();
@@ -958,7 +1452,15 @@ public static class ExternalApplicationFormAssistant
                         if (label.Length > 0)
                         {
                             availableOptions.Add(label);
-                            if (AnswersEqual(effectiveComboAnswer, label))
+                            if (isReferralSource)
+                            {
+                                if (matchingOptions.Count == 0 && !IsPlaceholderOptionText(label))
+                                {
+                                    matchingOptions.Add(option);
+                                    effectiveComboAnswer = label;
+                                }
+                            }
+                            else if (AnswersEqual(effectiveComboAnswer, label))
                             {
                                 matchingOptions.Add(option);
                             }
@@ -985,12 +1487,70 @@ public static class ExternalApplicationFormAssistant
                         }
                     }
 
-                    if (matchingOptions.Count == 0 && await options.CountAsync() > 5)
+                    var initialOptionCount = await options.CountAsync();
+                    var initialAvailableOptions = availableOptions.ToList();
+                    if (matchingOptions.Count == 0 &&
+                        !isReferralSource &&
+                        (initialOptionCount == 0 || (initialOptionCount > 5 && effectiveComboAnswer.Length <= 40)))
                     {
                         try
                         {
                             await field.FillAsync(effectiveComboAnswer);
-                            await page.WaitForTimeoutAsync(250);
+                            for (var poll = 0; poll < 10; poll++)
+                            {
+                                await page.WaitForTimeoutAsync(250);
+                                var currentCount = await options.CountAsync();
+                                if (currentCount == 0)
+                                {
+                                    continue;
+                                }
+
+                                availableOptions.Clear();
+                                matchingOptions.Clear();
+                                for (var optionIndex = 0; optionIndex < currentCount; optionIndex++)
+                                {
+                                    var option = options.Nth(optionIndex);
+                                    if (!await option.IsVisibleAsync())
+                                    {
+                                        continue;
+                                    }
+                                    var label = Regex.Replace(await option.InnerTextAsync(), @"\s+", " ").Trim();
+                                    if (label.Length > 0)
+                                    {
+                                        availableOptions.Add(label);
+                                        if (AnswersEqual(effectiveComboAnswer, label))
+                                        {
+                                            matchingOptions.Add(option);
+                                        }
+                                    }
+                                }
+
+                                if (matchingOptions.Count > 0 || (availableOptions.Count > 0 && poll >= 2))
+                                {
+                                    break;
+                                }
+                            }
+
+                            if (matchingOptions.Count == 0 && initialAvailableOptions.Count > 0 &&
+                                availableOptions.All(IsPlaceholderOptionText))
+                            {
+                                await field.FillAsync("");
+                                availableOptions = initialAvailableOptions;
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (matchingOptions.Count == 0 &&
+                        (isReferralSource || string.Equals(effectiveComboAnswer, "LinkedIn", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        for (var poll = 0; poll < 3 && matchingOptions.Count == 0; poll++)
+                        {
+                            if (poll > 0)
+                            {
+                                try { await field.PressAsync("ArrowDown"); } catch { }
+                                await page.WaitForTimeoutAsync(250);
+                            }
                             for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
                             {
                                 var option = options.Nth(optionIndex);
@@ -999,43 +1559,13 @@ public static class ExternalApplicationFormAssistant
                                     continue;
                                 }
                                 var label = Regex.Replace(await option.InnerTextAsync(), @"\s+", " ").Trim();
-                                if (AnswersEqual(effectiveComboAnswer, label))
+                                if (!IsPlaceholderOptionText(label))
                                 {
                                     matchingOptions.Add(option);
+                                    effectiveComboAnswer = label;
+                                    break;
                                 }
                             }
-                        }
-                        catch { }
-                    }
-
-                    if (matchingOptions.Count == 0 &&
-                        string.Equals(effectiveComboAnswer, "LinkedIn", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var fallbackReferralCandidates = new[]
-                        {
-                            "Company Career page",
-                            "Company page",
-                            "Company website",
-                            "Career page",
-                            "Career site"
-                        };
-                        for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
-                        {
-                            var option = options.Nth(optionIndex);
-                            if (!await option.IsVisibleAsync())
-                            {
-                                continue;
-                            }
-                            var label = Regex.Replace(await option.InnerTextAsync(), @"\s+", " ").Trim();
-                            if (fallbackReferralCandidates.Any(c =>
-                                    NormalizeOrdered(label).Contains(NormalizeOrdered(c), StringComparison.OrdinalIgnoreCase)))
-                            {
-                                matchingOptions.Add(option);
-                            }
-                        }
-                        if (matchingOptions.Count == 1)
-                        {
-                            effectiveComboAnswer = "Company page";
                         }
                     }
 
@@ -1177,7 +1707,13 @@ public static class ExternalApplicationFormAssistant
         if (normalizedAnswer == "no" &&
             (normalizedOption == "no" || normalizedOption.StartsWith("no ") || normalizedOption == "false" || normalizedOption == "0" ||
              normalizedOption.Contains("not a veteran", StringComparison.OrdinalIgnoreCase) ||
-             normalizedOption.Contains("not hispanic", StringComparison.OrdinalIgnoreCase)))
+             normalizedOption.Contains("not hispanic", StringComparison.OrdinalIgnoreCase) ||
+             normalizedOption.Contains("have not previously been employed", StringComparison.OrdinalIgnoreCase) ||
+             normalizedOption.Contains("have not been employed", StringComparison.OrdinalIgnoreCase) ||
+             normalizedOption.Contains("not previously employed", StringComparison.OrdinalIgnoreCase) ||
+             normalizedOption.Contains("never been employed", StringComparison.OrdinalIgnoreCase) ||
+             normalizedOption.Contains("have never worked", StringComparison.OrdinalIgnoreCase) ||
+             normalizedOption.Contains("have not worked", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
@@ -1213,11 +1749,18 @@ public static class ExternalApplicationFormAssistant
               normalizedAnswer.Contains("automate workflows", StringComparison.Ordinal)));
         var isAdvancedAiWorkflowOption =
             normalizedOption.Contains("design or automate workflows with ai", StringComparison.Ordinal) ||
+            normalizedOption.Contains("build or automate workflows", StringComparison.Ordinal) ||
             normalizedOption.Contains("automate workflows with ai", StringComparison.Ordinal) ||
+            normalizedOption.Contains("systemize", StringComparison.Ordinal) ||
             (normalizedOption.Contains("building agents", StringComparison.Ordinal) &&
              normalizedOption.Contains("ai", StringComparison.Ordinal)) ||
-            (normalizedOption.Contains("advanced ai", StringComparison.Ordinal) &&
-             normalizedOption.Contains("workflow", StringComparison.Ordinal));
+            (normalizedOption.Contains("advanced", StringComparison.Ordinal) &&
+             normalizedOption.Contains("ai", StringComparison.Ordinal)) ||
+            (normalizedOption.Contains("power user", StringComparison.Ordinal) &&
+             normalizedOption.Contains("ai", StringComparison.Ordinal)) ||
+            (normalizedOption.Contains("workflow", StringComparison.Ordinal) &&
+             normalizedOption.Contains("automate", StringComparison.Ordinal) &&
+             normalizedOption.Contains("ai", StringComparison.Ordinal));
         if (isAdvancedAiWorkflowAnswer && isAdvancedAiWorkflowOption)
         {
             return true;
@@ -1244,6 +1787,23 @@ public static class ExternalApplicationFormAssistant
         if (stateAbbrev is not null && normalizedOption.Equals(stateAbbrev, StringComparison.OrdinalIgnoreCase))
         {
             return true;
+        }
+
+        // Match "City, ST" answers (e.g., "Navarre, FL") against autocomplete options like
+        // "Navarre, Florida, United States" or "Navarre, FL, USA".
+        var cityStateMatch = Regex.Match(answer ?? "", @"^\s*(?<city>[^,]+),\s*(?<state>[A-Za-z]{2})\s*$");
+        if (cityStateMatch.Success)
+        {
+            var cityNorm = NormalizeOrdered(cityStateMatch.Groups["city"].Value);
+            var stAbbrev = cityStateMatch.Groups["state"].Value.ToLowerInvariant();
+            var stFull = NormalizeOrdered(PersonalProfile.TryExpandStateAbbreviation(stAbbrev) ?? "");
+            if (cityNorm.Length > 0 &&
+                (normalizedOption.StartsWith(cityNorm + " ", StringComparison.Ordinal) || normalizedOption == cityNorm) &&
+                (Regex.IsMatch(normalizedOption, $@"\b{Regex.Escape(stAbbrev)}\b") ||
+                 (!string.IsNullOrEmpty(stFull) && Regex.IsMatch(normalizedOption, $@"\b{Regex.Escape(stFull)}\b"))))
+            {
+                return true;
+            }
         }
 
         return normalizedOption.StartsWith(normalizedAnswer + " ", StringComparison.Ordinal) ||
@@ -1565,6 +2125,36 @@ public static class ExternalApplicationFormAssistant
             }
         }
         return options;
+    }
+
+    private static bool IsPlaceholderOptionText(string text)
+    {
+        var normalized = NormalizeOrdered(text);
+        return string.IsNullOrWhiteSpace(normalized) ||
+               normalized is "select" or "select one" or "select an option" or "please select" or
+                   "please select one" or "choose" or "choose one" or "choose an option" or
+                   "none selected" or "no options" or "loading";
+    }
+
+    private static async Task<SelectOptionValue?> FindFirstSelectableOptionAsync(ILocator field)
+    {
+        var options = field.Locator("option");
+        for (var index = 0; index < await options.CountAsync(); index++)
+        {
+            var option = options.Nth(index);
+            if (await option.IsDisabledAsync())
+            {
+                continue;
+            }
+            var value = await option.GetAttributeAsync("value");
+            var text = (await option.InnerTextAsync()).Trim();
+            if (string.IsNullOrWhiteSpace(value) || IsPlaceholderOptionText(text))
+            {
+                continue;
+            }
+            return new SelectOptionValue(value);
+        }
+        return null;
     }
 
     private static async Task<SelectOptionValue?> FindMatchingSelectOptionAsync(

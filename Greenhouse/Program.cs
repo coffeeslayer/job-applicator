@@ -145,6 +145,24 @@ internal static class Program
                         Console.WriteLine($"Skipping previously recorded application: {listing.Title}");
                         continue;
                     }
+                    var excludedTitleKeyword = ExcludedJobTitleFilter.FindExcludedKeyword(listing.Title);
+                    if (excludedTitleKeyword is not null)
+                    {
+                        Console.WriteLine($"Skipping excluded title keyword '{excludedTitleKeyword}': {listing.Title}");
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(listing.RemoteLabel) &&
+                        !RemoteLocationFilter.IsEligibleRemoteLabel(listing.RemoteLabel))
+                    {
+                        Console.WriteLine($"Skipping non-US remote listing ('{listing.RemoteLabel}'): {listing.Title}");
+                        continue;
+                    }
+                    if (MinimumSalaryFilter.TryExtractMinimumSalaryFromText(listing.CardText, out var cardMinSalary, out var cardSalarySnippet) &&
+                        cardMinSalary < MinimumSalaryFilter.MinimumAnnualSalaryUsd)
+                    {
+                        Console.WriteLine($"Skipping listing below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({cardSalarySnippet}, min ${cardMinSalary:N0}): {listing.Title}");
+                        continue;
+                    }
 
                     Console.WriteLine();
                     Console.WriteLine($"Opening: {listing.Title} ({listing.Url})");
@@ -171,6 +189,19 @@ internal static class Program
                             await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
                             continue;
                         }
+
+                        var salaryCheckText = !string.IsNullOrWhiteSpace(listing.CardText)
+                            ? $"{listing.CardText}\n{bodyText}"
+                            : bodyText;
+                        if (!MinimumSalaryFilter.MeetsMinimumSalary(salaryCheckText, out var verifiedMinSalary, out var verifiedSalarySnippet))
+                        {
+                            var reason = verifiedMinSalary > 0
+                                ? $"{verifiedSalarySnippet} (min ${verifiedMinSalary:N0})"
+                                : "no USD salary listed";
+                            Console.WriteLine($"Skipping listing without >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({reason}): {listing.Title}");
+                            continue;
+                        }
+                        Console.WriteLine($"Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (min ${verifiedMinSalary:N0})");
 
                         await CookieBannerAssistant.DismissIfPresentAsync(jobPage, maxAttempts: 3);
 
@@ -888,30 +919,44 @@ internal static class Program
             {
                 await NoTimeoutPlaywright.SafeScrollIntoViewAsync(questionComboBoxes[0]);
                 await questionComboBoxes[0].ClickAsync();
-                var linkedinOption = page.GetByRole(AriaRole.Option, new() { Name = "LinkedIn", Exact = true });
-                var visibleOptions = new List<ILocator>();
-                for (var index = 0; index < await linkedinOption.CountAsync(); index++)
+                await page.WaitForTimeoutAsync(250);
+                var allOptions = page.Locator("[role='option'], .select__option, div[class*='-option']");
+                ILocator? firstOption = null;
+                string? firstOptionLabel = null;
+                for (var index = 0; index < await allOptions.CountAsync(); index++)
                 {
-                    if (await linkedinOption.Nth(index).IsVisibleAsync())
+                    var candidate = allOptions.Nth(index);
+                    if (!await candidate.IsVisibleAsync())
                     {
-                        visibleOptions.Add(linkedinOption.Nth(index));
+                        continue;
                     }
+                    var candidateText = Regex.Replace(await candidate.InnerTextAsync(), @"\s+", " ").Trim();
+                    var candidateNorm = Regex.Replace(candidateText, @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
+                    if (string.IsNullOrWhiteSpace(candidateNorm) ||
+                        candidateNorm is "select" or "select one" or "select an option" or "please select" or
+                            "choose" or "choose one" or "no options" or "loading")
+                    {
+                        continue;
+                    }
+                    firstOption = candidate;
+                    firstOptionLabel = candidateText;
+                    break;
                 }
 
-                if (visibleOptions.Count == 1)
+                if (firstOption is not null)
                 {
-                    await visibleOptions[0].ClickAsync();
-                    Console.WriteLine("Answered ‘How did you hear about this job?’ with LinkedIn.");
+                    await firstOption.ClickAsync();
+                    Console.WriteLine($"Answered ‘How did you hear about this job?’ with first option '{firstOptionLabel}'.");
                 }
                 else
                 {
                     await questionComboBoxes[0].ClickAsync(new LocatorClickOptions { Force = true });
-                    Console.WriteLine("The matching question did not offer a unique LinkedIn option; please answer it manually.");
+                    Console.WriteLine("The matching question did not offer a selectable option; please answer it manually.");
                 }
             }
             catch (PlaywrightException ex)
             {
-                Console.WriteLine($"Could not select LinkedIn for the job-source question; please answer it manually. ({ex.Message})");
+                Console.WriteLine($"Could not select an option for the job-source question; please answer it manually. ({ex.Message})");
             }
             return;
         }
@@ -927,16 +972,8 @@ internal static class Program
         // actually recognizable above; otherwise leave the optional field alone.
     }
 
-    private static bool IsHowDidYouHearQuestion(string label)
-    {
-        var normalized = Regex.Replace(label, @"[^\p{L}\p{N}]+", " ").Trim();
-        return normalized.Contains("how did you hear", StringComparison.OrdinalIgnoreCase) ||
-               normalized.Contains("how did you learn about", StringComparison.OrdinalIgnoreCase) ||
-               normalized.Contains("how did you find out about", StringComparison.OrdinalIgnoreCase) ||
-               normalized.Contains("where did you hear", StringComparison.OrdinalIgnoreCase) ||
-               normalized.Contains("where did you learn about", StringComparison.OrdinalIgnoreCase) ||
-               normalized.Contains("referral source", StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsHowDidYouHearQuestion(string label) =>
+        PersonalProfile.IsReferralSourceQuestion(label);
 
     private static Task<string> GetAccessibleQuestionLabelAsync(ILocator element) =>
         element.EvaluateAsync<string>(
@@ -1129,12 +1166,36 @@ internal static class Program
                 continue;
             }
 
-            var title = Regex.Replace(await link.InnerTextAsync(), @"\s+", " ").Trim();
-            if (title.Length == 0)
+            var cardText = Regex.Replace(await link.InnerTextAsync(), @"\s+", " ").Trim();
+            var title = await link.EvaluateAsync<string>(
+                """
+                el => {
+                    const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+                    const heading = el.querySelector('h1, h2, h3, h4, [class*="title" i]');
+                    if (heading) {
+                        const t = clean(heading.innerText);
+                        if (t.length >= 3) return t;
+                    }
+                    const firstLine = (el.innerText || '').split(/\r?\n/).map(clean).find(l => l.length >= 3);
+                    return firstLine || clean(el.innerText);
+                }
+                """);
+            if (string.IsNullOrWhiteSpace(title))
             {
                 title = uri.Segments.LastOrDefault()?.Trim('/') ?? "Greenhouse job";
             }
-            listings.Add(new JobListing(title, url));
+
+            var remoteLabel = RemoteLocationFilter.ExtractRemoteLabelFromCardText(cardText) ?? "";
+            if (string.IsNullOrWhiteSpace(remoteLabel) &&
+                Regex.IsMatch(cardText, @"\bRemote\s+(?:Toronto|Vancouver|Montreal|Ottawa|Calgary|London|Dublin|Berlin|Paris|Sydney|Melbourne|Bangalore|Bengaluru|Mumbai)\b", RegexOptions.IgnoreCase))
+            {
+                var nonUsCityMatch = Regex.Match(cardText, @"\bRemote\s+[A-Za-z]+(?:,\s*[A-Za-z]{2})?\b", RegexOptions.IgnoreCase);
+                if (nonUsCityMatch.Success)
+                {
+                    remoteLabel = nonUsCityMatch.Value.Trim();
+                }
+            }
+            listings.Add(new JobListing(title, url, remoteLabel, cardText));
         }
 
         return listings;
@@ -1242,7 +1303,7 @@ internal static class Program
         await JsonSerializer.SerializeAsync(stream, urls.OrderBy(url => url, StringComparer.OrdinalIgnoreCase), JsonOptions);
     }
 
-    private sealed record JobListing(string Title, string Url);
+    private sealed record JobListing(string Title, string Url, string RemoteLabel = "", string CardText = "");
 
     private sealed class ConsoleTeeWriter : TextWriter
     {

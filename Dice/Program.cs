@@ -579,6 +579,17 @@ internal static class Program
             Console.WriteLine($"Found {visibleApplyActions.Count} Apply buttons for {job.Url}; using the first one.");
         }
 
+        var jobPageText = await NoTimeoutPlaywright.SafeGetBodyTextAsync(page);
+        if (!MinimumSalaryFilter.MeetsMinimumSalary(jobPageText, out var verifiedMinSalary, out var verifiedSalarySnippet))
+        {
+            var reason = verifiedMinSalary > 0
+                ? $"{verifiedSalarySnippet} (min ${verifiedMinSalary:N0})"
+                : "no USD salary listed";
+            Console.WriteLine($"Skipping Dice listing without >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({reason}): {job.Title}");
+            return false;
+        }
+        Console.WriteLine($"Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (min ${verifiedMinSalary:N0})");
+
         TailoredResumeArtifact? tailoredResume = null;
         if (resumeTailor is not null)
         {

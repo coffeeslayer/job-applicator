@@ -47,7 +47,8 @@ public sealed record PersonalProfile(
     string? AuthorizedToWork = null,
     string? Phone = null,
     string? ResumeFile = null,
-    string? ClearanceLevel = null)
+    string? ClearanceLevel = null,
+    string? SourcePath = null)
 {
     private static readonly Regex EntryPattern = new(
         @"(?im)^\s*(?:[-*]\s+(?<key>[^:\r\n]+?)|(?<key>[\p{L}][\p{L}\p{N} /_-]*?))\s*:\s*(?<value>.+?)\s*$",
@@ -124,7 +125,7 @@ public sealed record PersonalProfile(
             addressLine1,
             Read("Postal Code", "ZIP Code", "ZIP"),
             Read("Country"),
-            Read("Preferred first name", "First name"),
+            Read("Preferred name", "Preferred first name", "First name"),
             Read("Current employer", "Current company"),
             Read("Current job title", "Current title"),
             Read("School", "University"),
@@ -152,7 +153,141 @@ public sealed record PersonalProfile(
             Read("Legally authorized to work in the United States", "Authorized to work in the United States", "Work authorization") ?? "Yes",
             Read("Phone", "Phone number", "Mobile", "Telephone"),
             Read("Resume file", "Resume path"),
-            Read("Security clearance level", "Clearance level"));
+            Read("Security clearance level", "Clearance level"),
+            path);
+    }
+
+    private static readonly Regex UnsavableQuestionPattern = new(
+        @"\b(?:security\s+code|verification\s+code|one[\s-]?time|otp|confirm\s+you(?:'re|\s+are)\s+a\s+human|verify\s+you\s+are\s+human|captcha|password|passcode|pin\s+code|ssn|social\s+security|bank\s+account|routing\s+number|credit\s+card|date\s+of\s+birth|dob|automated\s+applicant|select\s+the\s+word|attention\s+check|honeypot|upload\s+resume|attach\s+resume|cover\s+letter)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex UnsavableAnswerPattern = new(
+        @"\b(?:i\s+am\s+a\s+human|i\s+am\s+an?\s+(?:ai|bot)|automated\s+program|not\s+a\s+(?:bot|robot))\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static bool ShouldSaveAnswerToPersonalMarkdown(string? question, string? answer)
+    {
+        if (string.IsNullOrWhiteSpace(question) || string.IsNullOrWhiteSpace(answer))
+        {
+            return false;
+        }
+
+        var cleanKey = SanitizeQuestionKeyForMarkdown(question);
+        if (cleanKey.Length < 3 || cleanKey.Length > 260)
+        {
+            return false;
+        }
+
+        var cleanAnswer = Regex.Replace(answer, @"\s+", " ").Trim();
+        if (cleanAnswer.Length == 0 || cleanAnswer.Length > 1500)
+        {
+            return false;
+        }
+
+        return !UnsavableQuestionPattern.IsMatch(cleanKey) &&
+               !UnsavableAnswerPattern.IsMatch(cleanAnswer);
+    }
+
+    public static string SanitizeQuestionKeyForMarkdown(string? question)
+    {
+        if (string.IsNullOrWhiteSpace(question))
+        {
+            return "";
+        }
+
+        var cleaned = Regex.Replace(question, @"(?i)\r?\n\s*(?:select\.\.\.|locate\s+me|choose\.\.\.|please\s+select)\s*$", "");
+        cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim();
+        cleaned = cleaned.TrimEnd('*', ':', ' ');
+        cleaned = Regex.Replace(cleaned, @"\s*:\s*", " - ").Trim();
+        return cleaned;
+    }
+
+    public Task<bool> SaveLearnedAnswerAsync(string question, string answer, string? fallbackPath = null)
+    {
+        if (!ShouldSaveAnswerToPersonalMarkdown(question, answer))
+        {
+            return Task.FromResult(false);
+        }
+
+        var cleanKey = SanitizeQuestionKeyForMarkdown(question);
+        var cleanAnswer = Regex.Replace(answer, @"\s+", " ").Trim();
+        var normalizedKey = Normalize(cleanKey);
+        if (AdditionalEntries is Dictionary<string, string> mutable && !string.IsNullOrWhiteSpace(normalizedKey))
+        {
+            mutable[normalizedKey] = cleanAnswer;
+        }
+
+        var targetPath = !string.IsNullOrWhiteSpace(SourcePath)
+            ? SourcePath
+            : !string.IsNullOrWhiteSpace(fallbackPath)
+                ? fallbackPath
+                : FindPath(Environment.CurrentDirectory, AppContext.BaseDirectory);
+        return SaveLearnedAnswerToFileAsync(targetPath, cleanKey, cleanAnswer);
+    }
+
+    public static async Task<bool> SaveLearnedAnswerToFileAsync(string path, string question, string answer)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !ShouldSaveAnswerToPersonalMarkdown(question, answer))
+        {
+            return false;
+        }
+
+        var cleanKey = SanitizeQuestionKeyForMarkdown(question);
+        var cleanAnswer = Regex.Replace(answer, @"\s+", " ").Trim();
+        var normalizedKey = Normalize(cleanKey);
+        var entryLine = $"- {cleanKey}: {cleanAnswer}";
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            try
+            {
+                var directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrWhiteSpace(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                }
+
+                var lines = File.Exists(path)
+                    ? (await File.ReadAllLinesAsync(path)).ToList()
+                    : ["# Personal application answers", ""];
+
+                var replaced = false;
+                for (var index = 0; index < lines.Count; index++)
+                {
+                    var match = EntryPattern.Match(lines[index]);
+                    if (!match.Success)
+                    {
+                        continue;
+                    }
+
+                    var existingKey = Normalize(match.Groups["key"].Value);
+                    if (existingKey.Equals(normalizedKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        lines[index] = entryLine;
+                        replaced = true;
+                        break;
+                    }
+                }
+
+                if (!replaced)
+                {
+                    while (lines.Count > 0 && string.IsNullOrWhiteSpace(lines[^1]))
+                    {
+                        lines.RemoveAt(lines.Count - 1);
+                    }
+                    lines.Add(entryLine);
+                }
+
+                await File.WriteAllTextAsync(path, string.Join(Environment.NewLine, lines) + Environment.NewLine);
+                return true;
+            }
+            catch (IOException) when (attempt < 4)
+            {
+                await Task.Delay(150 * (attempt + 1));
+            }
+        }
+
+        return false;
     }
 
     public string? AnswerForQuestion(string question)
@@ -241,9 +376,12 @@ public sealed record PersonalProfile(
         {
             return Country;
         }
-        if (normalized.Contains("preferred first name", StringComparison.OrdinalIgnoreCase))
+        if (normalized.Contains("preferred first name", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("preferred name", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("name you go by", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("nickname", StringComparison.OrdinalIgnoreCase))
         {
-            return PreferredFirstName;
+            return PreferredFirstName ?? LegalFirstName;
         }
         if (normalized.Contains("school", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("university", StringComparison.OrdinalIgnoreCase))
@@ -308,6 +446,51 @@ public sealed record PersonalProfile(
             normalized.Contains("availability", StringComparison.OrdinalIgnoreCase))
         {
             return AdditionalEntries?.GetValueOrDefault("notice period") ?? "2 weeks";
+        }
+        if (normalized.Contains("main programming language", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("primary programming language", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("primary language", StringComparison.OrdinalIgnoreCase))
+        {
+            if (ContainsWord(normalized, "c") && question.Contains("C#", StringComparison.OrdinalIgnoreCase) ||
+                normalized.Contains("dotnet", StringComparison.OrdinalIgnoreCase) ||
+                question.Contains(".NET", StringComparison.OrdinalIgnoreCase) ||
+                ContainsWord(normalized, "typescript") ||
+                ContainsWord(normalized, "javascript"))
+            {
+                return "Yes";
+            }
+
+            if (ContainsWord(normalized, "go") ||
+                ContainsWord(normalized, "golang") ||
+                ContainsWord(normalized, "python") ||
+                ContainsWord(normalized, "rust") ||
+                ContainsWord(normalized, "ruby") ||
+                ContainsWord(normalized, "php") ||
+                ContainsWord(normalized, "java") ||
+                ContainsWord(normalized, "scala") ||
+                ContainsWord(normalized, "kotlin") ||
+                ContainsWord(normalized, "swift") ||
+                ContainsWord(normalized, "elixir") ||
+                ContainsWord(normalized, "erlang") ||
+                ContainsWord(normalized, "perl") ||
+                question.Contains("C++", StringComparison.OrdinalIgnoreCase))
+            {
+                return "No";
+            }
+        }
+        if ((ContainsWord(normalized, "python") || ContainsWord(normalized, "linux")) &&
+            !(question.Contains("C#", StringComparison.OrdinalIgnoreCase) ||
+              question.Contains(".NET", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("dotnet", StringComparison.OrdinalIgnoreCase) ||
+              ContainsWord(normalized, "typescript") ||
+              ContainsWord(normalized, "javascript") ||
+              ContainsWord(normalized, "react") ||
+              ContainsWord(normalized, "angular") ||
+              ContainsWord(normalized, "azure")))
+        {
+            return normalized.Contains("how many years", StringComparison.OrdinalIgnoreCase)
+                ? "0"
+                : "No";
         }
         if (normalized.Contains("language", StringComparison.OrdinalIgnoreCase) &&
             (normalized.Contains("speak", StringComparison.OrdinalIgnoreCase) ||
@@ -445,12 +628,23 @@ public sealed record PersonalProfile(
         {
             return ExtractStateName(Residence) ?? AdditionalEntries?.GetValueOrDefault("state") ?? Residence;
         }
-        if (normalized.Contains("currently reside in the united states", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("located in the united states", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("living in the united states", StringComparison.OrdinalIgnoreCase) ||
-            (normalized.Contains("in the united states", StringComparison.OrdinalIgnoreCase) &&
-             (normalized.Contains("located", StringComparison.OrdinalIgnoreCase) ||
-              normalized.Contains("currently", StringComparison.OrdinalIgnoreCase))))
+        if (!normalized.StartsWith("where ", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.StartsWith("which ", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.StartsWith("what ", StringComparison.OrdinalIgnoreCase) &&
+            (normalized.Contains("currently reside in the united states", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("located in the united states", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("living in the united states", StringComparison.OrdinalIgnoreCase) ||
+             ((normalized.Contains("in the united states", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("in the u s", StringComparison.OrdinalIgnoreCase) ||
+               Regex.IsMatch(normalized, @"\bin\s+(?:the\s+)?(?:us|usa)\b", RegexOptions.IgnoreCase)) &&
+              (normalized.Contains("based", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("located", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("reside", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("residing", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("living", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("work from", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("working from", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("currently", StringComparison.OrdinalIgnoreCase)))))
         {
             return ResidesInUnitedStates ?? "Yes";
         }
@@ -518,6 +712,35 @@ public sealed record PersonalProfile(
         {
             return RecentGovernmentEmployment;
         }
+        if ((normalized.Contains("blog post", StringComparison.OrdinalIgnoreCase) ||
+             ContainsWord(normalized, "article") ||
+             ContainsWord(normalized, "paper") ||
+             normalized.Contains("recently read", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("you ve read", StringComparison.OrdinalIgnoreCase)) &&
+            (normalized.Contains("agentic", StringComparison.OrdinalIgnoreCase) ||
+             ContainsWord(normalized, "ai") ||
+             ContainsWord(normalized, "llm") ||
+             normalized.Contains("favorite", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("stood out", StringComparison.OrdinalIgnoreCase)))
+        {
+            return AdditionalEntries?.GetValueOrDefault("favorite blog post article or paper related to agentic development") ??
+                   "https://pauldjohnston.medium.com/agentic-development-best-practices-0e23ab07c1f8 It emphasizes on guardrails and safety. Developers are still needed to be a human in the loop so agentic development is a tool, not a replacement.";
+        }
+        if (!normalized.Contains("which of the following", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("best describes", StringComparison.OrdinalIgnoreCase) &&
+            (normalized.Contains("ai assisted", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("agentic tools", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("how are you using ai", StringComparison.OrdinalIgnoreCase) ||
+             ((normalized.Contains("using ai", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("use ai", StringComparison.OrdinalIgnoreCase)) &&
+              (normalized.Contains("day to day", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("specific example", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("build or ship", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("engineering work", StringComparison.OrdinalIgnoreCase)))))
+        {
+            return AdditionalEntries?.GetValueOrDefault("how are you using ai assisted or agentic tools in your day to day engineering work") ??
+                   "Using desktop agentic coding tools to increase velocity and build POCs faster as well. I create automations to streamline my tickets, draft a PR, do a personal code review, and submit. After that my other automations use MCP servers to keep track of my tickets as they move through Github and updates my Jira tickets accordingly.";
+        }
         if (normalized.Contains("currently use ai tools", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("use ai tools in work", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("how you use ai tools", StringComparison.OrdinalIgnoreCase) ||
@@ -525,6 +748,25 @@ public sealed record PersonalProfile(
         {
             return AdditionalEntries?.GetValueOrDefault("how you currently use ai tools in work life") ??
                    "I am an advanced AI user and have directly used AI to completely systemize actions and workflows.";
+        }
+        if (normalized.Contains("great fit for this role", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("good fit for this role", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("strong fit for this role", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("right fit for this role", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("best fit for this role", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("fit for this position", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("fit for the role", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("fit for this job", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("why should we hire you", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("makes you a great fit", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("makes you a good fit", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("makes you a strong candidate", StringComparison.OrdinalIgnoreCase) ||
+            ((normalized.Contains("why are you a", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("why do you think you", StringComparison.OrdinalIgnoreCase)) &&
+             ContainsWord(normalized, "fit")))
+        {
+            return AdditionalEntries?.GetValueOrDefault("why do you think you re a great fit for this role") ??
+                   "I have years of experience on different team dynamics and a broad set of skills that I love to expand on.";
         }
         if (normalized.Contains("years of", StringComparison.OrdinalIgnoreCase) &&
             normalized.Contains("backend", StringComparison.OrdinalIgnoreCase))
@@ -665,7 +907,13 @@ public sealed record PersonalProfile(
             return AuthorizedToWork ?? Citizenship ?? "Yes";
         }
         if (normalized.Contains("sponsor", StringComparison.OrdinalIgnoreCase) ||
-            ContainsWord(normalized, "visa"))
+            ContainsWord(normalized, "visa") ||
+            normalized.Contains("require work authorization", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("need work authorization", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("require employment authorization", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("need employment authorization", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("require authorization to work", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("need authorization to work", StringComparison.OrdinalIgnoreCase))
         {
             return RequiresSponsorship ?? "No";
         }
@@ -687,6 +935,7 @@ public sealed record PersonalProfile(
             normalized.Contains("u s person", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("export control", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("work authorization", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("authorization to work", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("authorized to work", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("allowed to work", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("eligible to work", StringComparison.OrdinalIgnoreCase) ||
@@ -696,13 +945,7 @@ public sealed record PersonalProfile(
         {
             return AuthorizedToWork ?? Citizenship ?? "Yes";
         }
-        if (normalized.Contains("about us", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("how did you hear", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("how did you learn about", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("how did you find out about", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("where did you hear", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("where did you learn about", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("referral source", StringComparison.OrdinalIgnoreCase))
+        if (IsReferralSourceQuestion(question))
         {
             return ReferralSource ?? "LinkedIn";
         }
@@ -718,6 +961,10 @@ public sealed record PersonalProfile(
             !normalized.Contains("united states", StringComparison.OrdinalIgnoreCase))
         {
             return ExtractStateName(Residence) ?? Residence;
+        }
+        if (ContainsWord(normalized, "location") && ContainsWord(normalized, "city"))
+        {
+            return ExtractCityState(Residence) ?? Residence;
         }
         if (ContainsWord(normalized, "city") &&
             !ContainsWord(normalized, "state") &&
@@ -900,6 +1147,15 @@ public sealed record PersonalProfile(
         };
     }
 
+    private static string? ExtractCityState(string? residence)
+    {
+        if (string.IsNullOrWhiteSpace(residence)) return null;
+        var match = Regex.Match(residence, @"^\s*(?<city>[^,]+),\s*(?<state>[A-Za-z]{2})\b");
+        return match.Success
+            ? $"{match.Groups["city"].Value.Trim()}, {match.Groups["state"].Value.ToUpperInvariant()}"
+            : null;
+    }
+
     private static string? ExtractCityName(string? residence)
     {
         if (string.IsNullOrWhiteSpace(residence)) return null;
@@ -907,12 +1163,10 @@ public sealed record PersonalProfile(
         return comma > 0 ? residence[..comma].Trim() : null;
     }
 
-    private static string? ExtractStateName(string? residence)
+    public static string? TryExpandStateAbbreviation(string? abbrev)
     {
-        if (string.IsNullOrWhiteSpace(residence)) return null;
-        var match = Regex.Match(residence, @",\s*([A-Za-z]{2})\b");
-        if (!match.Success) return null;
-        return match.Groups[1].Value.ToUpperInvariant() switch
+        if (string.IsNullOrWhiteSpace(abbrev)) return null;
+        return abbrev.Trim().ToUpperInvariant() switch
         {
             "AL" => "Alabama", "AK" => "Alaska", "AZ" => "Arizona", "AR" => "Arkansas",
             "CA" => "California", "CO" => "Colorado", "CT" => "Connecticut", "DE" => "Delaware",
@@ -927,8 +1181,16 @@ public sealed record PersonalProfile(
             "SC" => "South Carolina", "SD" => "South Dakota", "TN" => "Tennessee", "TX" => "Texas",
             "UT" => "Utah", "VT" => "Vermont", "VA" => "Virginia", "WA" => "Washington",
             "WV" => "West Virginia", "WI" => "Wisconsin", "WY" => "Wyoming",
-            _ => match.Groups[1].Value
+            _ => null
         };
+    }
+
+    private static string? ExtractStateName(string? residence)
+    {
+        if (string.IsNullOrWhiteSpace(residence)) return null;
+        var match = Regex.Match(residence, @",\s*([A-Za-z]{2})\b");
+        if (!match.Success) return null;
+        return TryExpandStateAbbreviation(match.Groups[1].Value) ?? match.Groups[1].Value;
     }
 
     private static bool ContainsAll(string text, params string[] words) =>
@@ -936,6 +1198,43 @@ public sealed record PersonalProfile(
 
     private static bool ContainsWord(string text, string word) =>
         Regex.IsMatch(text, $@"\b{Regex.Escape(word)}\b", RegexOptions.IgnoreCase);
+
+    public static bool IsReferralSourceQuestion(string? question)
+    {
+        if (string.IsNullOrWhiteSpace(question))
+        {
+            return false;
+        }
+
+        var normalized = Normalize(question);
+        if (normalized.Contains("referred by", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("who referred", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("employee referral", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("referral name", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("name of the person", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("referrer", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return normalized.Contains("about us", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("how did you hear", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("how did you learn about", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("how did you find out about", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("where did you hear", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("where did you learn about", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("referral source", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("application source", StringComparison.OrdinalIgnoreCase) ||
+               normalized.Contains("job source", StringComparison.OrdinalIgnoreCase) ||
+               Regex.IsMatch(
+                   normalized,
+                   @"\b(?:how|where)\s+did\s+you\s+(?:\w+\s+){0,3}(?:hear|learn|find(?:\s+out)?|discover|come\s+across)\s+(?:about|of|this|the|our|us)\b",
+                   RegexOptions.IgnoreCase) ||
+               Regex.IsMatch(
+                   normalized,
+                   @"\b(?:how|where)\s+did\s+you\s+(?:\w+\s+){0,3}(?:hear|learn|find|discover|come\s+across)\b.*\b(?:role|job|position|opportunity|opening|employer|company)\b",
+                   RegexOptions.IgnoreCase);
+    }
 
     private static string Normalize(string text) =>
         Regex.Replace(text, @"[^\p{L}\p{N}]+", " ").Trim();
