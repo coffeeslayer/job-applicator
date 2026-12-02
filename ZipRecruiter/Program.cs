@@ -365,6 +365,12 @@ internal static class Program
                                 await DismissConfirmationModalIfPresentAsync(applicationPage);
                                 continue;
                             }
+                            else if (quickOutcome == ApplicationOutcome.TimedOutWaitingForInput)
+                            {
+                                keepCurrentJobTabs = true;
+                                Console.WriteLine($"Keeping tab open for {listing.DisplayName} and moving on to the next listing after 30 minutes without input.");
+                                continue;
+                            }
                             else if (quickOutcome == ApplicationOutcome.NeedsManual)
                             {
                                 Console.WriteLine("Quick Apply modal needs your input; leaving it open for review.");
@@ -407,6 +413,12 @@ internal static class Program
                                 Console.WriteLine($"Employer confirmed the application for {listing.DisplayName}. Recorded as applied.");
                                 continue;
                             }
+                            if (externalOutcome == ApplicationOutcome.TimedOutWaitingForInput)
+                            {
+                                keepCurrentJobTabs = true;
+                                Console.WriteLine($"Keeping tab open for {listing.DisplayName} and moving on to the next listing after 30 minutes without input.");
+                                continue;
+                            }
                             if (externalOutcome == ApplicationOutcome.NeedsManual)
                             {
                                 Console.WriteLine("Some fields need your input; leaving the application tab open for review.");
@@ -427,8 +439,14 @@ internal static class Program
 
                         Console.Write("\a");
                         Console.WriteLine("Complete the application in the browser if you want to apply.");
-                        Console.WriteLine("After submitting, type A and press Enter to record it. Type S to skip, or just press Enter to leave it unrecorded.");
-                        var action = Console.ReadLine()?.Trim();
+                        Console.WriteLine("After submitting, type A and press Enter to record it. Type S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
+                        var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
+                        if (actionResult.TimedOut)
+                        {
+                            keepCurrentJobTabs = true;
+                            continue;
+                        }
+                        var action = actionResult.Value?.Trim();
                         if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
                         {
                             appliedJobs.Add(listing.Key);
@@ -676,8 +694,8 @@ internal static class Program
                 return false;
             }
 
-            var input = Console.ReadLine();
-            if (input is null || input.Trim().Equals("Q", StringComparison.OrdinalIgnoreCase))
+            var inputResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+            if (inputResult.TimedOut || inputResult.EndOfStream || inputResult.Value is null || inputResult.Value.Trim().Equals("Q", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -1463,6 +1481,10 @@ internal static class Program
                 {
                     Console.WriteLine($"  Filled {fillResult.FilledCount} Quick Apply modal field(s).");
                 }
+                if (fillResult.TimedOutWaitingForInput)
+                {
+                    return ApplicationOutcome.TimedOutWaitingForInput;
+                }
                 if (fillResult.UnansweredQuestions.Count > 0)
                 {
                     Console.Write("\a");
@@ -1610,6 +1632,10 @@ internal static class Program
             if (fillResult.FilledCount > 0)
             {
                 Console.WriteLine($"Filled {fillResult.FilledCount} recognized application field(s).");
+            }
+            if (fillResult.TimedOutWaitingForInput)
+            {
+                return ApplicationOutcome.TimedOutWaitingForInput;
             }
             if (fillResult.UnansweredQuestions.Count > 0)
             {
@@ -2014,7 +2040,8 @@ internal static class Program
     {
         SubmittedConfirmed,
         SubmittedUnconfirmed,
-        NeedsManual
+        NeedsManual,
+        TimedOutWaitingForInput
     }
 
     private sealed record JobListing(

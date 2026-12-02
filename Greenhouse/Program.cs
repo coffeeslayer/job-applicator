@@ -281,6 +281,13 @@ internal static class Program
                             {
                                 Console.WriteLine($"Filled {fillResult.FilledCount} recognized application field(s).");
                             }
+                            if (fillResult.TimedOutWaitingForInput)
+                            {
+                                keepCurrentJobTabs = true;
+                                Console.WriteLine($"Keeping tab open for {listing.Title} and moving on to the next listing after 30 minutes without input.");
+                                continue;
+                            }
+
                             var submitted = fillResult.AllQuestionsAnswered &&
                                 await OfferApplicationSubmissionAsync(applicationPage, listing.Title, projectRoot);
                             if (!fillResult.AllQuestionsAnswered)
@@ -334,8 +341,14 @@ internal static class Program
                         }
 
                         Console.WriteLine("Complete the application in the browser if you want to apply.");
-                        Console.WriteLine("After submitting, type A and press Enter to record it. Type S to skip, or just press Enter to leave it unrecorded.");
-                        var action = Console.ReadLine()?.Trim();
+                        Console.WriteLine("After submitting, type A and press Enter to record it. Type S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
+                        var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
+                        if (actionResult.TimedOut)
+                        {
+                            keepCurrentJobTabs = true;
+                            continue;
+                        }
+                        var action = actionResult.Value?.Trim();
                         if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
                         {
                             appliedJobs.Add(listing.Url);
@@ -564,7 +577,11 @@ internal static class Program
                 personalProfile,
                 tailoredResumePdfPath);
             filledCount += result.FilledCount;
-            return new ApplicationFieldFillResult(filledCount, result.UnansweredQuestions.Count == 0, result.UnansweredQuestions);
+            return new ApplicationFieldFillResult(
+                filledCount,
+                result.UnansweredQuestions.Count == 0 && !result.TimedOutWaitingForInput,
+                result.UnansweredQuestions,
+                result.TimedOutWaitingForInput);
         }
         catch (HttpRequestException ex)
         {
@@ -583,7 +600,11 @@ internal static class Program
         }
     }
 
-    private sealed record ApplicationFieldFillResult(int FilledCount, bool AllQuestionsAnswered, IReadOnlyList<string> UnansweredQuestions);
+    private sealed record ApplicationFieldFillResult(
+        int FilledCount,
+        bool AllQuestionsAnswered,
+        IReadOnlyList<string> UnansweredQuestions,
+        bool TimedOutWaitingForInput = false);
 
     private static async Task<int> FillResidenceQuestionAsync(IPage page, string? answer)
     {

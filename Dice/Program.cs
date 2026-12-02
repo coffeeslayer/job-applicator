@@ -663,6 +663,11 @@ internal static class Program
                 Console.WriteLine($"  Step {step + 1}: filled {draft.FilledCount} Dice field(s) from personal.md or resume-grounded local drafts.");
             }
 
+            if (draft.TimedOutWaitingForInput)
+            {
+                Console.WriteLine($"  No input received within 30 minutes for {job.Title}; moving on to the next Dice listing.");
+                return;
+            }
             if (draft.UnansweredQuestions.Count > 0)
             {
                 Console.WriteLine($"  Step {step + 1}: unanswered or ambiguous questions on {page.Url}:");
@@ -677,8 +682,8 @@ internal static class Program
                     "Dice",
                     $"Unanswered questions on step {step + 1} for {job.Title}",
                     draft.UnansweredQuestions);
-                await WaitForManualInputOrProgressAsync(page, cancellationToken);
-                if (page.IsClosed || await IsApplicationSuccessAsync(page))
+                var timedOut = await WaitForManualInputOrProgressAsync(page, cancellationToken);
+                if (timedOut || page.IsClosed || await IsApplicationSuccessAsync(page))
                 {
                     return;
                 }
@@ -762,35 +767,49 @@ internal static class Program
         return await GetVisibleLocatorsAsync(invalid);
     }
 
-    private static async Task WaitForManualInputOrProgressAsync(IPage page, CancellationToken cancellationToken)
+    private static async Task<bool> WaitForManualInputOrProgressAsync(IPage page, CancellationToken cancellationToken)
     {
+        var deadline = DateTimeOffset.UtcNow + ConsolePromptTimeout.DefaultTimeout;
         if (Console.IsInputRedirected)
         {
-            Console.WriteLine("Waiting in Chrome (non-interactive console, no timeout). Complete the step in Chrome or close Chrome when done.");
+            Console.WriteLine("Waiting in Chrome (non-interactive console; auto-skips after 30 minutes). Complete the step in Chrome or close Chrome when done.");
             var startingUrl = page.Url;
             while (!page.IsClosed)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (DateTimeOffset.UtcNow >= deadline)
+                {
+                    Console.WriteLine("No progress within 30 minutes; moving on to the next job posting.");
+                    return true;
+                }
                 if (await IsApplicationSuccessAsync(page) || !string.Equals(page.Url, startingUrl, StringComparison.OrdinalIgnoreCase))
                 {
-                    return;
+                    return false;
                 }
                 await page.WaitForTimeoutAsync(1000);
             }
-            return;
+            return false;
         }
 
-        Console.WriteLine("Complete the step in Chrome, then press Enter here to continue (no timeout; Ctrl+C cancels).");
-        var readTask = Console.In.ReadLineAsync(cancellationToken).AsTask();
+        Console.WriteLine("Complete the step in Chrome, then press Enter here to continue (auto-skips after 30 minutes; Ctrl+C cancels).");
+        using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var readTask = ConsolePromptTimeout.ReadLineAsync(ConsolePromptTimeout.DefaultTimeout, pollCts.Token);
         while (!readTask.IsCompleted && !page.IsClosed)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (await IsApplicationSuccessAsync(page))
             {
-                return;
+                pollCts.Cancel();
+                return false;
             }
             await Task.WhenAny(readTask, Task.Delay(500, cancellationToken));
         }
+
+        if (readTask.IsCompletedSuccessfully)
+        {
+            return readTask.Result.TimedOut;
+        }
+        return false;
     }
 
     private static async Task<(List<ILocator> Submit, List<ILocator> Next)> GetWizardActionsAsync(IPage page)

@@ -1082,11 +1082,17 @@ internal static class Program
             }
             else
             {
-                ConsoleKeyInfo key;
-                do
+                var (_, timedOut) = await ConsolePromptTimeout.ReadKeyAsync(ConsoleKey.Spacebar, cancellationToken: cancellationToken);
+                if (timedOut)
                 {
-                    key = Console.ReadKey(intercept: true);
-                } while (key.Key != ConsoleKey.Spacebar);
+                    keepExternalPageForTroubleshooting = true;
+                    if (!sourcePage.IsClosed)
+                    {
+                        await sourcePage.BringToFrontAsync();
+                        await sourcePage.WaitForTimeoutAsync(400);
+                    }
+                    return !sourcePage.IsClosed;
+                }
             }
 
             if (sourcePage.IsClosed)
@@ -1971,9 +1977,9 @@ internal static class Program
                 Console.WriteLine(
                     "This application has a field the app cannot safely handle. "
                     + "Complete or skip it manually in the browser, then press Enter "
-                    + "to continue (Ctrl+C stops the run).");
-                var manualInput = await Console.In.ReadLineAsync(cancellationToken);
-                if (manualInput is null)
+                    + "to continue (auto-skips after 30 minutes; Ctrl+C stops the run).");
+                var manualResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+                if (manualResult.TimedOut || manualResult.EndOfStream || manualResult.Value is null)
                 {
                     return ApplyResult.ManualReviewPending;
                 }
@@ -2291,8 +2297,13 @@ internal static class Program
                         if (preserveBrowserAnswer)
                         {
                             Console.WriteLine("Choose: [Y] keep the browser answer, [S] skip. The existing answer will not be overwritten.");
-                            var choice = Console.ReadLine()?.Trim();
-                            if (choice is null || choice.Equals("S", StringComparison.OrdinalIgnoreCase))
+                            var choiceResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+                            if (choiceResult.TimedOut || choiceResult.EndOfStream || choiceResult.Value is null)
+                            {
+                                return false;
+                            }
+                            var choice = choiceResult.Value.Trim();
+                            if (choice.Equals("S", StringComparison.OrdinalIgnoreCase))
                             {
                                 return false;
                             }
@@ -2307,8 +2318,13 @@ internal static class Program
                         else if (!forceManualAnswer)
                         {
                             Console.WriteLine("Choose: [Y] use suggestion, [E] edit/enter another answer, [S] skip.");
-                            var choice = Console.ReadLine()?.Trim();
-                            if (choice is null || choice.Equals("S", StringComparison.OrdinalIgnoreCase))
+                            var choiceResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+                            if (choiceResult.TimedOut || choiceResult.EndOfStream || choiceResult.Value is null)
+                            {
+                                return false;
+                            }
+                            var choice = choiceResult.Value.Trim();
+                            if (choice.Equals("S", StringComparison.OrdinalIgnoreCase))
                             {
                                 return false;
                             }
@@ -2328,20 +2344,25 @@ internal static class Program
                         else
                         {
                             Console.Write("Enter your answer (or leave blank to skip): ");
-                            var entered = Console.ReadLine();
-                            if (string.IsNullOrWhiteSpace(entered))
+                            var enteredResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+                            if (enteredResult.TimedOut || enteredResult.EndOfStream || string.IsNullOrWhiteSpace(enteredResult.Value))
                             {
                                 return false;
                             }
-                            answer = entered.Trim();
+                            answer = enteredResult.Value.Trim();
                         }
 
                         Console.WriteLine($"Answer to apply: {answer}");
                         Console.WriteLine(preserveBrowserAnswer
                             ? "Confirm keeping this existing answer? [Y] confirm, [S] skip."
                             : "Confirm and save this exact question/answer pair locally? [Y] confirm, [E] edit, [S] skip.");
-                        var confirmation = Console.ReadLine()?.Trim();
-                        if (confirmation is null || confirmation.Equals("S", StringComparison.OrdinalIgnoreCase))
+                        var confirmResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+                        if (confirmResult.TimedOut || confirmResult.EndOfStream || confirmResult.Value is null)
+                        {
+                            return false;
+                        }
+                        var confirmation = confirmResult.Value.Trim();
+                        if (confirmation.Equals("S", StringComparison.OrdinalIgnoreCase))
                         {
                             return false;
                         }
@@ -2960,9 +2981,9 @@ internal static class Program
     {
         Console.WriteLine();
         Console.WriteLine("Review the application in the browser. The app will not submit it.");
-        Console.WriteLine("Submit manually if you choose to proceed, then press Enter here so the app can verify success.");
-        var manualInput = await Console.In.ReadLineAsync(cancellationToken);
-        if (manualInput is null)
+        Console.WriteLine("Submit manually if you choose to proceed, then press Enter here so the app can verify success (auto-skips after 30 minutes).");
+        var manualResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+        if (manualResult.TimedOut || manualResult.EndOfStream || manualResult.Value is null)
         {
             return ApplyResult.ManualReviewPending;
         }

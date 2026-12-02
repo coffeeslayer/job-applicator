@@ -382,6 +382,143 @@ public static class MinimumSalaryFilter
     }
 }
 
+public readonly record struct TimedInputResult(string? Value, bool TimedOut, bool EndOfStream);
+
+public static class ConsolePromptTimeout
+{
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(30);
+
+    public static async Task<TimedInputResult> ReadLineAsync(
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (Console.IsInputRedirected)
+        {
+            var redirected = Console.ReadLine();
+            return new TimedInputResult(redirected, TimedOut: false, EndOfStream: redirected is null);
+        }
+
+        var effectiveTimeout = timeout ?? DefaultTimeout;
+        var deadline = DateTimeOffset.UtcNow + effectiveTimeout;
+        var buffer = new StringBuilder();
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (DateTimeOffset.UtcNow >= deadline)
+            {
+                Console.WriteLine();
+                Console.WriteLine($"No user input received within {(int)Math.Round(effectiveTimeout.TotalMinutes)} minute(s); keeping the tab open and moving on to the next job posting.");
+                return new TimedInputResult(null, TimedOut: true, EndOfStream: false);
+            }
+
+            bool hasKey;
+            try
+            {
+                hasKey = Console.KeyAvailable;
+            }
+            catch (InvalidOperationException)
+            {
+                var fallback = Console.ReadLine();
+                return new TimedInputResult(fallback, TimedOut: false, EndOfStream: fallback is null);
+            }
+
+            if (hasKey)
+            {
+                while (Console.KeyAvailable)
+                {
+                    var key = Console.ReadKey(intercept: true);
+                    deadline = DateTimeOffset.UtcNow + effectiveTimeout;
+
+                    if (key.Key == ConsoleKey.Enter)
+                    {
+                        Console.WriteLine();
+                        return new TimedInputResult(buffer.ToString(), TimedOut: false, EndOfStream: false);
+                    }
+                    if (key.Key == ConsoleKey.Backspace)
+                    {
+                        if (buffer.Length > 0)
+                        {
+                            buffer.Length--;
+                            Console.Write("\b \b");
+                        }
+                        continue;
+                    }
+                    if (key.Key == ConsoleKey.Escape)
+                    {
+                        while (buffer.Length > 0)
+                        {
+                            buffer.Length--;
+                            Console.Write("\b \b");
+                        }
+                        continue;
+                    }
+                    if (!char.IsControl(key.KeyChar))
+                    {
+                        buffer.Append(key.KeyChar);
+                        Console.Write(key.KeyChar);
+                    }
+                }
+            }
+
+            await Task.Delay(100, cancellationToken);
+        }
+    }
+
+    public static TimedInputResult ReadLine(
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default) =>
+        ReadLineAsync(timeout, cancellationToken).GetAwaiter().GetResult();
+
+    public static async Task<(ConsoleKeyInfo? Key, bool TimedOut)> ReadKeyAsync(
+        ConsoleKey? requiredKey = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (Console.IsInputRedirected)
+        {
+            return (null, false);
+        }
+
+        var effectiveTimeout = timeout ?? DefaultTimeout;
+        var deadline = DateTimeOffset.UtcNow + effectiveTimeout;
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (DateTimeOffset.UtcNow >= deadline)
+            {
+                Console.WriteLine();
+                Console.WriteLine($"No user input received within {(int)Math.Round(effectiveTimeout.TotalMinutes)} minute(s); keeping the tab open and moving on to the next job posting.");
+                return (null, true);
+            }
+
+            bool hasKey;
+            try
+            {
+                hasKey = Console.KeyAvailable;
+            }
+            catch (InvalidOperationException)
+            {
+                return (null, false);
+            }
+
+            if (hasKey)
+            {
+                var key = Console.ReadKey(intercept: true);
+                if (requiredKey is null || key.Key == requiredKey.Value)
+                {
+                    return (key, false);
+                }
+            }
+
+            await Task.Delay(100, cancellationToken);
+        }
+    }
+}
+
 public enum LearnedActionKind
 {
     Apply,
@@ -1888,13 +2025,13 @@ public static class InteractiveBlockerResolver
             Console.WriteLine("===============================================================");
             Console.Write("Your answer: ");
 
-            var input = await Console.In.ReadLineAsync(cancellationToken);
-            if (input is null)
+            var readResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+            if (readResult.TimedOut || readResult.EndOfStream || readResult.Value is null)
             {
                 return (null, currentProfile);
             }
 
-            var trimmed = input.Trim();
+            var trimmed = readResult.Value.Trim();
             if (trimmed.Length == 0 || trimmed.Equals("M", StringComparison.OrdinalIgnoreCase))
             {
                 Console.WriteLine("  Leaving this field for manual browser input.");
@@ -1992,13 +2129,13 @@ public static class InteractiveBlockerResolver
             Console.WriteLine("===============================================================");
             Console.Write("Your choice: ");
 
-            var raw = await Console.In.ReadLineAsync(cancellationToken);
-            if (raw is null)
+            var rawResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+            if (rawResult.TimedOut || rawResult.EndOfStream || rawResult.Value is null)
             {
                 return new BlockerResolution(BlockerResolutionKind.SkipListing, Host: host);
             }
 
-            var input = raw.Trim();
+            var input = rawResult.Value.Trim();
             if (input.Equals("M", StringComparison.OrdinalIgnoreCase) || input.Length == 0)
             {
                 return new BlockerResolution(BlockerResolutionKind.ManualHandled, Host: host);
@@ -2099,8 +2236,13 @@ public static class InteractiveBlockerResolver
             Console.WriteLine("===============================================================");
             Console.Write("Submitted? [Y/N/R]: ");
 
-            var input = (await Console.In.ReadLineAsync(cancellationToken))?.Trim();
-            if (input is null || input.Equals("N", StringComparison.OrdinalIgnoreCase))
+            var inputResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+            if (inputResult.TimedOut || inputResult.EndOfStream || inputResult.Value is null)
+            {
+                return false;
+            }
+            var input = inputResult.Value.Trim();
+            if (input.Equals("N", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
@@ -2152,7 +2294,12 @@ public static class InteractiveBlockerResolver
             Console.WriteLine("  [Q] Quit runner cleanly");
             Console.Write("Your choice: ");
 
-            var choice = (await Console.In.ReadLineAsync(cancellationToken))?.Trim();
+            var choiceResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+            if (choiceResult.TimedOut)
+            {
+                return ErrorRecoveryAction.SkipListing;
+            }
+            var choice = choiceResult.Value?.Trim();
             if (choice is null || choice.Equals("Q", StringComparison.OrdinalIgnoreCase))
             {
                 return ErrorRecoveryAction.Quit;
@@ -2217,7 +2364,8 @@ public static class InteractiveBlockerResolver
             Console.WriteLine($"    [{i + 1}] {candidateLines[i]}");
         }
         Console.Write("  Phrase number or custom text (Enter to skip): ");
-        var reply = (await Console.In.ReadLineAsync(cancellationToken))?.Trim();
+        var replyResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+        var reply = replyResult.TimedOut ? null : replyResult.Value?.Trim();
         if (string.IsNullOrWhiteSpace(reply))
         {
             return;

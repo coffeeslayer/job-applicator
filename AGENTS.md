@@ -7,6 +7,8 @@
   - Do not add hard wall-clock timeouts or deadlines that abort sign-in, page loads, wizard navigation, form filling, or submission confirmation and exit or close the browser.
   - Never automatically call `context.CloseAsync()` or tear down the browser on completion, error, cancellation, or closed/redirected stdin (`Console.ReadLine() == null`). Always keep the browser window open until the user explicitly closes it.
   - Keep failed or stalled job/application tabs open for live inspection instead of closing them in `finally` blocks when an error or stall occurs.
+- **30-minute user-input timeout**:
+  - Whenever any runner is waiting for user input on a job posting (interactive question prompts, manual review/submission prompts, or verification pauses), automatically move on to the next job posting after **30 minutes** of inactivity (via `ConsolePromptTimeout`), while still keeping the browser and stalled job tab open.
 
 ## Stall Evaluation & Refactor Loop
 Whenever any runner stalls or hits a blocker:

@@ -936,6 +936,7 @@ static class AnswerMatcherTests
         Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("CA$185,000 - CA$220,000 CAD", out _, out _));
         Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("£180,000 - £210,000 GBP", out _, out _));
         Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("We raised $50M Series B funding and offer a $5,000 home office stipend.", out _, out _));
+        Equal(TimeSpan.FromMinutes(30), ConsolePromptTimeout.DefaultTimeout);
     }
 
     private static ConfirmedAnswer Entry(string question, string answer) =>

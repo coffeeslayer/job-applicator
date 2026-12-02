@@ -327,6 +327,8 @@ public static class ExternalApplicationFormAssistant
             }
         };
 
+        try
+        {
         var choiceFields = formRoot.Locator("input[type='radio'], input[type='checkbox'], input[type='file']");
         var handledRadioGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -808,7 +810,17 @@ public static class ExternalApplicationFormAssistant
         }
 
         return new ExternalDraftResult(draftedCount, unansweredQuestions.Distinct(StringComparer.Ordinal).ToList());
+        }
+        catch (UserInputTimedOutException)
+        {
+            return new ExternalDraftResult(
+                draftedCount,
+                unansweredQuestions.Distinct(StringComparer.Ordinal).ToList(),
+                TimedOutWaitingForInput: true);
+        }
     }
+
+    private sealed class UserInputTimedOutException : Exception;
 
     private static bool HasHumanVerificationChoices(IReadOnlyList<string> choices) =>
         choices.Any(c => Regex.IsMatch(
@@ -851,7 +863,12 @@ public static class ExternalApplicationFormAssistant
             Console.Write("Enter your answer (or leave blank to skip): ");
         }
 
-        var entered = Console.ReadLine();
+        var readResult = ConsolePromptTimeout.ReadLine();
+        if (readResult.TimedOut)
+        {
+            throw new UserInputTimedOutException();
+        }
+        var entered = readResult.Value;
         if (string.IsNullOrWhiteSpace(entered))
         {
             return null;
@@ -2332,4 +2349,7 @@ public static class ResumeUploadAssistant
     }
 }
 
-public sealed record ExternalDraftResult(int FilledCount, IReadOnlyList<string> UnansweredQuestions);
+public sealed record ExternalDraftResult(
+    int FilledCount,
+    IReadOnlyList<string> UnansweredQuestions,
+    bool TimedOutWaitingForInput = false);
