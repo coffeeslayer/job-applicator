@@ -1,0 +1,76 @@
+# Job Applicator Queue — Updated 2026-12-14 13:55:27
+# Pending / Opened US Remote Software Engineer jobs ($180k+ or unlisted salary)
+# [Greenhouse] Full-Stack Software Engineer, Signals — Reddit (Remote - United States | $190,800 — $267,100 USD)
+https://job-boards.greenhouse.io/reddit/jobs/8415139
+# [Greenhouse] Senior/Staff Software Engineer - Tech Lead — OpenMined (United States | $125,000 - $258,000 per year)
+https://job-boards.greenhouse.io/openmined/jobs/4478647009
+# [Greenhouse] Staff Software Engineer, Cash & Stablecoin — Coinbase (Remote - USA | $218,025 — $256,500 USD)
+https://boards.greenhouse.io/coinbase/jobs/8433712
+# [Ashby] Staff Software Engineer — Rula (United States (Remote | USD $192000 - $240000)
+https://jobs.ashbyhq.com/rula/2e6e17f6-beb1-48ad-903b-27c6c274762a
+# [Ashby] Principal Software Engineer — GameChanger (New York, New York, United States; United States (Remote | USD $210000 - $230000)
+https://jobs.ashbyhq.com/gamechanger/86355f25-8450-404a-ad77-6ae929d2546e
+# [Greenhouse] Senior/Staff Software Engineer, Fullstack — Skylight (United States | $180,000–$230,000)
+https://job-boards.greenhouse.io/skylighthq/jobs/4761081005
+# [Greenhouse] Platform Software Engineer — Syllo (Remote | $160,000 — $230,000 USD)
+https://job-boards.greenhouse.io/syllo/jobs/4505507009
+# [Greenhouse] Senior Software Engineer - AI Oversight — OpenMined (United States | $125,000 - $220,000 per year)
+https://job-boards.greenhouse.io/openmined/jobs/4477391009
+# [Greenhouse] Staff Software Engineer — Pathstream (Remote | $190,000 to $220,000)
+https://job-boards.greenhouse.io/pathstream/jobs/8200448003
+# [Greenhouse] Senior Software Engineer (Backend Development) — Smartsheet Job Ads (Bellevue, WA, USA | $145,000 to $210,000 per year)
+https://job-boards.greenhouse.io/smartsheetjobads/jobs/8474399
+# [Greenhouse] Senior Software Engineer — DataGrail (Remote - United States | $175,000 — $205,000 USD)
+https://job-boards.greenhouse.io/datagrail/jobs/8220120003
+# [Ashby] Sr. Software Engineer - MarTech (Remote) — Rula (United States (Remote | USD $166000 - $203000)
+https://jobs.ashbyhq.com/rula/aa8f066a-0f4a-414a-abb7-18f7b83af30e
+# [Greenhouse] Senior Software Engineer (Java) — PwC Fintech Engineering (US) (Remote - United States | $77,000 - $202,000)
+https://job-boards.greenhouse.io/pwcfintechus/jobs/5047053007
+# [Ashby] Senior Software Engineer — Pearl Health (New York City, New York, United States; United States (Remote | $165,000 - $200,000 per year)
+https://jobs.ashbyhq.com/pearlhealth/906f934d-ff5c-4b07-aa90-298689c4942f
+# [Ashby] Staff Software Engineer — MeridianLink (United States (Remote | USD $126000 - $195000)
+https://jobs.ashbyhq.com/meridianlink/876b7abd-7452-40a0-9d30-23b197639ff2
+# [Lever] Staff Software Engineer I, Site Reliability — Loadsmart (New York / Remote (onsite | USD $190000 - $193461)
+https://jobs.lever.co/loadsmart/106f559a-1377-493c-af1c-a8eb8182361a
+# [Greenhouse] Staff Software Engineer, Backend (Ledger Engineering) — Affirm (Remote US | $230,000 - $290,000)
+https://job-boards.greenhouse.io/affirm/jobs/7800317003-2
+# [Workday] Sr. Software Engineer - Mac Sensor (Remote) — CrowdStrike, Inc. (USA - Remote, CA | $165,000 - $240,000)
+https://crowdstrike.wd5.myworkdayjobs.com/en-US/crowdstrikecareers/job/USA---Remote-CA/Sr-Mac-Sensor-Engineer--Hybrid-_R30143
+# [Workday] Senior Astro Software Engineer (Remote) — 1805 KBR Wyle Services, LLC (Colorado Springs, Colorado | $145,800 - $200,000)
+https://trinzic.wd115.myworkdayjobs.com/trinzic_careers/job/colorado-springs-colorado/senior-astro-software-engineer--remote-_r3002162
+# [Workday] Principal Software Engineer(Back End) — GD Information Technology, Inc. (Any Location / Remote | $147,292 - $199,278)
+https://gdit.wd5.myworkdayjobs.com/en-US/External_Career_Site/job/Principal-Software-Engineer-Back-End-_RQ226922
+# [Lever] Senior Principal Software Engineer — Jobgether (US (remote)
+https://jobs.lever.co/jobgether/7773af77-9099-44bb-b240-cc988bbe13e8
+# [Ashby] Staff Software Engineer, Product — Alchemi (New York, New York, United States; United States (Remote)
+https://jobs.ashbyhq.com/alchemi/3f4c5b04-6295-4ef2-8fa2-4acee88e0b7d
+# [Greenhouse] Senior/Staff Engineer - Agent Shield — Twilio (Remote - US)
+https://job-boards.greenhouse.io/twilio/jobs/8458308
+# [Lever] Software Engineer — Bhg Inc (Remote, Florida)
+https://jobs.lever.co/bhg-inc/b4966374-e612-4346-b07d-f2ad896b9be6
+# [Ashby] Sr Staff Software Engineer, Stream Integrations — Cribl (Sacramento, California, United States)
+https://jobs.ashbyhq.com/cribl/0cedc307-2917-48c7-80a1-d50c93ad62ba
+# [Ashby] Staff Software Engineer, Control Plane — Cribl (Sacramento, California, United States)
+https://jobs.ashbyhq.com/cribl/5b5e8e4f-0805-4086-875f-1fac61fd939b
+# [Ashby] Senior Software Engineer, Integrations — RegScale (United States (Remote)
+https://jobs.ashbyhq.com/regscale/112e4be1-dbf6-4873-9a23-49dbaa117718
+# [Ashby] Senior Software Engineer, AI Foundations - Agent Optimization — Temporal Technologies (United States (Remote)
+https://jobs.ashbyhq.com/temporal/351a4688-4edf-4156-ac3f-53eb61cb1148
+# [Ashby] Software Engineer - US East (Remote) — Geordie AI (United States, United States; United States (Remote)
+https://jobs.ashbyhq.com/geordieai/1793db39-7851-411a-b6d3-e414852e996d
+# [Greenhouse] Software Engineer I, Backend — Affirm (Remote US)
+https://job-boards.greenhouse.io/affirm/jobs/8222697003
+# [Workday] Software Engineer Cybersecurity Services - 2027 Summer Internship — 100000 Motorola Solutions, Inc. (Missouri, US Offsite (Minnesota Remote Work, Mississippi Remote Work, New Hampshire Remote Work, New Jersey Remote Work))
+https://motorolasolutions.wd5.myworkdayjobs.com/en-US/Careers/job/Software-Engineer-Cybersecurity-Services---2027-Summer-Internship_R70364-1
+# [Workday] Full Stack Platform Engineer - GDIT Logo - Art of the Possible — GDIT (remote)
+https://gdit.wd5.myworkdayjobs.com/external_career_site/job/any-location--remote/full-stack-platform-engineer_rq233520-1
+# [Workday] Principal Software Engineer - Rack Scale Systems Infrastructure — 2100 NVIDIA USA (US, CA, Santa Clara (US, NC, Remote, US, TX, Remote, US, Remote, US, MA, Remote))
+https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/Principal-Software-Engineer---Rack-Scale-Systems-Infrastructure_JR2017966
+# [Workday] Staff Software Engineer — WellSky Corporation (Overland Park, KS (Remote) (Fully Remote)
+https://wellsky.wd1.myworkdayjobs.com/en-US/WellSkyCareers/job/Staff-Software-Engineer_JR5441
+# [Workday] Staff Software Engineer - Visa — VISA (remote)
+https://visa.wd5.myworkdayjobs.com/en-US/Visa/job/Staff-Software-Engineer_REF080552W
+# [Workday] Senior Software Engineer (Platform Engineering)-Remote, USA — Tempus (Remote)
+https://tempus.wd5.myworkdayjobs.com/en-US/Tempus_Careers/job/Senior-Software-Engineer--Platform-Engineering--Remote--USA_JR202601198-1
+# [Workday] Senior Software Engineer, Full-Stack — Merative (remote)
+https://merative.wd12.myworkdayjobs.com/en-US/External_Career_Site/job/Remote--United-States/Senior-Software-Engineer--Full-Stack--Python---Angular-_JR01818

@@ -237,24 +237,20 @@ internal static class Program
                         Console.WriteLine($"Verified eligible Remote / Remote US in Location section: {locationText}");
 
                         var salaryText = await ReadSalarySectionAsync(jobPage);
-                        var hasEligibleSalary = MinimumSalaryFilter.TryParseMinimumSalaryUsd(salaryText, out var minSalaryUsd) &&
-                                                minSalaryUsd >= MinimumSalaryFilter.MinimumAnnualSalaryUsd;
-                        if (!hasEligibleSalary && string.IsNullOrWhiteSpace(salaryText))
+                        var salaryCheckText = !string.IsNullOrWhiteSpace(salaryText)
+                            ? salaryText
+                            : await NoTimeoutPlaywright.SafeGetBodyTextAsync(jobPage);
+                        if (!MinimumSalaryFilter.MeetsMinimumSalary(salaryCheckText, out var minSalaryUsd, out var maxSalaryUsd, out var salarySnippet))
                         {
-                            var bodyText = await NoTimeoutPlaywright.SafeGetBodyTextAsync(jobPage);
-                            if (MinimumSalaryFilter.TryExtractMinimumSalaryFromText(bodyText, out minSalaryUsd, out var snippet))
-                            {
-                                salaryText = snippet;
-                                hasEligibleSalary = minSalaryUsd >= MinimumSalaryFilter.MinimumAnnualSalaryUsd;
-                            }
-                        }
-                        if (!hasEligibleSalary)
-                        {
-                            var shownSalary = string.IsNullOrWhiteSpace(salaryText) ? "(not specified)" : salaryText;
-                            Console.WriteLine($"Skipping listing below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary: {listing.DisplayName} (Salary: {shownSalary})");
+                            var shownSalary = !string.IsNullOrWhiteSpace(salarySnippet)
+                                ? $"{salarySnippet} (max ${maxSalaryUsd:N0})"
+                                : string.IsNullOrWhiteSpace(salaryText) ? "(not specified)" : salaryText;
+                            Console.WriteLine($"Skipping listing with salary range below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {listing.DisplayName} (Salary: {shownSalary})");
                             continue;
                         }
-                        Console.WriteLine($"Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {salaryText} (min: ${minSalaryUsd:N0})");
+                        Console.WriteLine(string.IsNullOrWhiteSpace(salarySnippet)
+                            ? $"No USD salary listed; proceeding under ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} range-or-unlisted rule."
+                            : $"Verified salary includes/exceeds ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {salarySnippet} (${minSalaryUsd:N0}–${maxSalaryUsd:N0})");
 
                         TailoredResumeArtifact? tailoredResume = null;
                         var resolvedCompany = listing.Company;
@@ -347,98 +343,115 @@ internal static class Program
                             await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(jobPage, projectRoot, "WorkAtAStartup", $"No Apply control found for {listing.DisplayName}");
                         }
 
-                        if (applicationPage is not null)
+                        var continueFilling = true;
+                        while (continueFilling)
                         {
-                            activePage = applicationPage;
-                            if (ShouldSkipApplicationUrl(applicationPage.Url))
+                            continueFilling = false;
+                            if (applicationPage is not null && !applicationPage.IsClosed)
                             {
-                                Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
-                                continue;
+                                activePage = applicationPage;
+                                if (ShouldSkipApplicationUrl(applicationPage.Url))
+                                {
+                                    Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
+                                    break;
+                                }
+
+                                await CookieBannerAssistant.DismissIfPresentAsync(applicationPage, maxAttempts: 3);
+
+                                var outcome = await CompleteApplicationAsync(
+                                    applicationPage,
+                                    effectiveListing,
+                                    personalProfile,
+                                    string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
+                                    effectiveResumeText,
+                                    tailoredResume,
+                                    projectRoot,
+                                    cancellation.Token);
+
+                                if (outcome == ApplicationOutcome.ApplicationLimitReached)
+                                {
+                                    keepCurrentJobTabs = true;
+                                    keepJobPagesForTroubleshooting = true;
+                                    Console.WriteLine();
+                                    Console.WriteLine("===============================================================");
+                                    Console.WriteLine("[STOPPED] Work at a Startup application limit reached.");
+                                    Console.WriteLine("Detected: \"You've reached your limit of applications.\"");
+                                    Console.WriteLine("Work at a Startup resets application limits once a week.");
+                                    Console.WriteLine("Stopping the runner now — try again after your weekly limit resets.");
+                                    Console.WriteLine("===============================================================");
+                                    Console.WriteLine();
+                                    keepOpenReason = "WorkAtAStartup runner stopped: you reached Work at a Startup's weekly application limit (resets once a week).";
+                                    return 0;
+                                }
+                                if (outcome == ApplicationOutcome.SubmittedConfirmed)
+                                {
+                                    appliedJobs.Add(listing.Key);
+                                    await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
+                                    Console.WriteLine($"Work at a Startup confirmed the application for {listing.DisplayName}. Recorded as applied.");
+                                    break;
+                                }
+                                if (outcome == ApplicationOutcome.TimedOutWaitingForInput)
+                                {
+                                    keepCurrentJobTabs = true;
+                                    Console.WriteLine($"Keeping tab open for {listing.DisplayName} and moving on to the next listing after 30 minutes without input.");
+                                    break;
+                                }
+                                if (outcome == ApplicationOutcome.NeedsManual)
+                                {
+                                    Console.WriteLine("Some fields need manual input; leaving the tab open for review.");
+                                }
+                                else if (outcome == ApplicationOutcome.SubmittedUnconfirmed)
+                                {
+                                    Console.WriteLine("Submit was clicked, but no confirmation message was detected. Check the open tab before recording it.");
+                                    await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(applicationPage, projectRoot, "WorkAtAStartup", $"Submitted unconfirmed for {listing.DisplayName}");
+                                }
                             }
 
-                            await CookieBannerAssistant.DismissIfPresentAsync(applicationPage, maxAttempts: 3);
-
-                            var outcome = await CompleteApplicationAsync(
-                                applicationPage,
-                                effectiveListing,
-                                personalProfile,
-                                string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
-                                effectiveResumeText,
-                                tailoredResume,
-                                projectRoot,
-                                cancellation.Token);
-
-                            if (outcome == ApplicationOutcome.ApplicationLimitReached)
+                            if (Console.IsInputRedirected)
                             {
                                 keepCurrentJobTabs = true;
-                                keepJobPagesForTroubleshooting = true;
-                                Console.WriteLine();
-                                Console.WriteLine("===============================================================");
-                                Console.WriteLine("[STOPPED] Work at a Startup application limit reached.");
-                                Console.WriteLine("Detected: \"You've reached your limit of applications.\"");
-                                Console.WriteLine("Work at a Startup resets application limits once a week.");
-                                Console.WriteLine("Stopping the runner now — try again after your weekly limit resets.");
-                                Console.WriteLine("===============================================================");
-                                Console.WriteLine();
-                                keepOpenReason = "WorkAtAStartup runner stopped: you reached Work at a Startup's weekly application limit (resets once a week).";
-                                return 0;
+                                Console.WriteLine($"Leaving application tab open for {listing.DisplayName} and continuing to the next listing (non-interactive console).");
+                                break;
                             }
-                            if (outcome == ApplicationOutcome.SubmittedConfirmed)
+
+                            Console.WriteLine("Complete the application in the browser if you want to apply.");
+                            Console.WriteLine("After submitting, type A and press Enter to record it. Type C to continue filling out the application, S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
+                            var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
+                            if (actionResult.TimedOut)
+                            {
+                                keepCurrentJobTabs = true;
+                                break;
+                            }
+                            var action = actionResult.Value?.Trim();
+                            if (action?.Equals("C", StringComparison.OrdinalIgnoreCase) == true)
+                            {
+                                var newestTab = context.Pages.LastOrDefault(p => p != searchPage && !p.IsClosed);
+                                applicationPage = newestTab ?? (applicationPage is not null && !applicationPage.IsClosed ? applicationPage : jobPage);
+                                if (!applicationPage.IsClosed)
+                                {
+                                    await applicationPage.BringToFrontAsync();
+                                }
+                                Console.WriteLine("Continuing to fill out the application...");
+                                continueFilling = true;
+                                continue;
+                            }
+                            if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
                             {
                                 appliedJobs.Add(listing.Key);
                                 await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
-                                Console.WriteLine($"Work at a Startup confirmed the application for {listing.DisplayName}. Recorded as applied.");
-                                continue;
+                                Console.WriteLine("Recorded as applied.");
                             }
-                            if (outcome == ApplicationOutcome.TimedOutWaitingForInput)
+                            else if (action?.Equals("S", StringComparison.OrdinalIgnoreCase) == true)
+                            {
+                                Console.WriteLine("Skipped without recording.");
+                            }
+                            else if (action is null)
                             {
                                 keepCurrentJobTabs = true;
-                                Console.WriteLine($"Keeping tab open for {listing.DisplayName} and moving on to the next listing after 30 minutes without input.");
-                                continue;
+                                keepJobPagesForTroubleshooting = true;
+                                keepOpenReason = $"Console input ended while reviewing {listing.DisplayName}.";
+                                return 0;
                             }
-                            if (outcome == ApplicationOutcome.NeedsManual)
-                            {
-                                Console.WriteLine("Some fields need manual input; leaving the tab open for review.");
-                            }
-                            else if (outcome == ApplicationOutcome.SubmittedUnconfirmed)
-                            {
-                                Console.WriteLine("Submit was clicked, but no confirmation message was detected. Check the open tab before recording it.");
-                                await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(applicationPage, projectRoot, "WorkAtAStartup", $"Submitted unconfirmed for {listing.DisplayName}");
-                            }
-                        }
-
-                        if (Console.IsInputRedirected)
-                        {
-                            keepCurrentJobTabs = true;
-                            Console.WriteLine($"Leaving application tab open for {listing.DisplayName} and continuing to the next listing (non-interactive console).");
-                            continue;
-                        }
-
-                        Console.WriteLine("Complete the application in the browser if you want to apply.");
-                        Console.WriteLine("After submitting, type A and press Enter to record it. Type S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
-                        var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
-                        if (actionResult.TimedOut)
-                        {
-                            keepCurrentJobTabs = true;
-                            continue;
-                        }
-                        var action = actionResult.Value?.Trim();
-                        if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            appliedJobs.Add(listing.Key);
-                            await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
-                            Console.WriteLine("Recorded as applied.");
-                        }
-                        else if (action?.Equals("S", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            Console.WriteLine("Skipped without recording.");
-                        }
-                        else if (action is null)
-                        {
-                            keepCurrentJobTabs = true;
-                            keepJobPagesForTroubleshooting = true;
-                            keepOpenReason = $"Console input ended while reviewing {listing.DisplayName}.";
-                            return 0;
                         }
                     }
                     catch

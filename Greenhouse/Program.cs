@@ -1,14 +1,31 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 
 internal static class Program
 {
+    private const string RequiredTargetDomain = "greenhouse.io";
+    private const string SearchQuery = "site:boards.greenhouse.io \"Software Engineer\" \"Remote\"";
+    private const string BaseSearchUrl =
+        "https://www.google.com/search?q=site:boards.greenhouse.io+%22Software+Engineer%22+%22Remote%22";
     private const string SearchUrl =
-        "https://my.greenhouse.io/jobs/search?date_posted=past_five_days&salary=more_than_160k&work_type%5B%5D=remote&employment_type%5B%5D=full_time&employment_type%5B%5D=part_time&employment_type%5B%5D=contract&employment_type%5B%5D=temporary";
+        BaseSearchUrl + "&source=lnt&tbs=qdr:d14";
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+    private static readonly Regex GoogleInternalHost = new(
+        @"(?:^|\.)(?:google\.[a-z.]+|googleusercontent\.com|gstatic\.com|googleapis\.com)$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex JobPath = new(@"/jobs/(?!search(?:[/?#]|$))[^/?#]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex JobClosedText = new(
+        @"the\s+job\s+you\s+are\s+looking\s+for\s+is\s+no\s+longer\s+open|sorry,\s+we\s+couldn'?t\s+find\s+anything\s+here|position\s+has\s+been\s+filled|job\s+(?:is\s+)?no\s+longer\s+available|this\s+job\s+(?:is\s+)?closed",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex NonUsCountryOnlyPattern = new(
+        @"\b(?:canada|ontario|toronto|vancouver|montreal|quebec|alberta|british\s+columbia|united\s+kingdom|uk|england|london|ireland|dublin|germany|berlin|munich|france|paris|spain|madrid|barcelona|poland|warsaw|krakow|netherlands|amsterdam|india|bengaluru|bangalore|hyderabad|pune|mumbai|australia|sydney|melbourne|singapore|japan|tokyo|mexico|brazil|costa\s+rica|colombia|philippines|manila|romania|czech|portugal|lisbon|italy|sweden|switzerland|israel|tel\s+aviv)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex UsLocationSignalPattern = new(
+        @"\b(?:us|usa|u\.s\.a?\.?|united\s+states|remote\s*[-–—]\s*us|remote\s+us|us\s+remote|alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex SkippedApplicationHost = new(@"talenthop|bestjobtool", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ResidenceQuestion = new(@"city\s*,\s*state\s+and\s+zip[\s\S]*currently residing", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -88,49 +105,71 @@ internal static class Program
             var searchPage = context.Pages.FirstOrDefault() ?? await context.NewPageAsync();
             NoTimeoutPlaywright.Configure(searchPage);
             activePage = searchPage;
-            await searchPage.GotoAsync(SearchUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
-            var waitingForVerificationCode = await PrepareGreenhouseSignInAsync(searchPage, personalProfile);
-
-            Console.WriteLine();
-            Console.WriteLine("Greenhouse search opened with the requested filters:");
-            Console.WriteLine("  Posted in the past five days; salary above $160,000; remote;");
-            Console.WriteLine("  full-time, part-time, contract, or temporary.");
-            if (waitingForVerificationCode || IsSignInUrl(searchPage.Url))
+            var useSerperApi = SearchEngineFallbackHelper.HasSerperApiKey;
+            var activeSerperTbs = "qdr:d14";
+            if (useSerperApi)
             {
-                Console.WriteLine("Complete Greenhouse sign-in / security code in Chromium (no timeout — continuing automatically once signed in).");
-                await WaitForGreenhouseSignInAsync(searchPage, projectRoot, cancellation.Token);
-                if (!searchPage.IsClosed && !searchPage.Url.Contains("/jobs/search", StringComparison.OrdinalIgnoreCase))
-                {
-                    await searchPage.GotoAsync(SearchUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
-                }
+                Console.WriteLine($"Using Serper Google Search API (Past 14 days) for: {SearchQuery}");
             }
             else
             {
-                Console.WriteLine("Greenhouse session is active; scanning filtered results automatically.");
+                Console.WriteLine("Tip: Add SERPER_API_KEY=... to .env (2,500 free Google searches at https://serper.dev) for full Past-24h Google results with zero CAPTCHAs.");
+                await SearchEngineFallbackHelper.OpenPrimaryOrFallbackSearchAsync(searchPage, SearchQuery, RequiredTargetDomain, cancellation.Token);
             }
 
             var seenThisRun = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var pageNumber = 1;
             while (!cancellation.IsCancellationRequested && !searchPage.IsClosed)
             {
-                if (IsSignInUrl(searchPage.Url))
+                List<JobListing> listings;
+                var serperRawCount = 0;
+                if (useSerperApi)
                 {
-                    await PrepareGreenhouseSignInAsync(searchPage, personalProfile);
-                    await WaitForGreenhouseSignInAsync(searchPage, projectRoot, cancellation.Token);
-                    if (!searchPage.IsClosed)
+                    var (serperResults, rawCount, resolvedTbs) = await SearchEngineFallbackHelper.SearchViaSerperAsync(
+                        SearchQuery,
+                        RequiredTargetDomain,
+                        activeSerperTbs,
+                        pageNumber,
+                        num: 10,
+                        cancellation.Token);
+                    serperRawCount = rawCount;
+                    activeSerperTbs = resolvedTbs;
+                    listings = BuildGreenhouseListingsFromResults(serperResults);
+                    if (listings.Count == 0 && serperRawCount == 0 && pageNumber == 1)
                     {
-                        await searchPage.GotoAsync(SearchUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
+                        Console.WriteLine("Serper returned 0 results; falling back to browser search...");
+                        useSerperApi = false;
+                        await SearchEngineFallbackHelper.OpenPrimaryOrFallbackSearchAsync(searchPage, SearchQuery, RequiredTargetDomain, cancellation.Token);
+                        listings = await ReadGoogleGreenhouseListingsAsync(searchPage);
+                    }
+                }
+                else
+                {
+                    if (!await WaitForGoogleCaptchaIfPresentAsync(searchPage, cancellation.Token))
+                    {
+                        break;
+                    }
+
+                    listings = await ReadGoogleGreenhouseListingsAsync(searchPage);
+                    if (listings.Count == 0 && pageNumber == 1)
+                    {
+                        if (await SearchEngineFallbackHelper.OpenPrimaryOrFallbackSearchAsync(searchPage, SearchQuery, RequiredTargetDomain, cancellation.Token))
+                        {
+                            listings = await ReadGoogleGreenhouseListingsAsync(searchPage);
+                        }
+                    }
+                    if (listings.Count == 0 && pageNumber == 1)
+                    {
+                        await ReportListingDiagnosticsAsync(searchPage);
+                        await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(searchPage, projectRoot, "Greenhouse", "No job links recognized on Greenhouse search page");
                     }
                 }
 
-                var listings = await WaitForListingsAsync(searchPage, TimeSpan.FromSeconds(15), cancellation.Token);
-                if (listings.Count == 0)
-                {
-                    await ReportListingDiagnosticsAsync(searchPage);
-                    await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(searchPage, projectRoot, "Greenhouse", "No job links recognized on Greenhouse search page");
-                }
-
                 var newListings = listings.Where(listing => seenThisRun.Add(listing.Url)).ToList();
-                Console.WriteLine($"Found {listings.Count} job link(s); {newListings.Count} not yet scanned this run.");
+                var engineName = useSerperApi
+                    ? $"Serper Google Search ({activeSerperTbs})"
+                    : SearchEngineFallbackHelper.GetActiveEngineName(searchPage.Url);
+                Console.WriteLine($"{engineName} results page {pageNumber}: found {listings.Count} Greenhouse job link(s); {newListings.Count} not yet scanned this run.");
 
                 foreach (var listing in newListings)
                 {
@@ -157,51 +196,86 @@ internal static class Program
                         Console.WriteLine($"Skipping non-US remote listing ('{listing.RemoteLabel}'): {listing.Title}");
                         continue;
                     }
-                    if (MinimumSalaryFilter.TryExtractMinimumSalaryFromText(listing.CardText, out var cardMinSalary, out var cardSalarySnippet) &&
-                        cardMinSalary < MinimumSalaryFilter.MinimumAnnualSalaryUsd)
+                    if (!MinimumSalaryFilter.MeetsMinimumSalary(listing.CardText, out _, out var cardMaxSalary, out var cardSalarySnippet))
                     {
-                        Console.WriteLine($"Skipping listing below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({cardSalarySnippet}, min ${cardMinSalary:N0}): {listing.Title}");
+                        var reason = cardMaxSalary > 0
+                            ? $"{cardSalarySnippet}, max ${cardMaxSalary:N0}"
+                            : cardSalarySnippet;
+                        Console.WriteLine($"Skipping listing with salary range below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} ({reason}): {listing.Title}");
                         continue;
                     }
 
                     Console.WriteLine();
-                    Console.WriteLine($"Opening: {listing.Title} ({listing.Url})");
+                    Console.WriteLine($"Opening in a new tab: {listing.Title}");
                     var jobPage = await context.NewPageAsync();
                     NoTimeoutPlaywright.Configure(jobPage);
+                    await jobPage.BringToFrontAsync();
                     activePage = jobPage;
                     IPage? applicationPopup = null;
                     var keepCurrentJobTabs = false;
+                    var resolvedJobUrl = listing.Url;
                     try
                     {
-                        await jobPage.GotoAsync(listing.Url, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
-                        await jobPage.WaitForTimeoutAsync(800);
+                        var gotoOptions = new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 };
+                        if (!string.IsNullOrWhiteSpace(searchPage.Url) &&
+                            searchPage.Url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                        {
+                            gotoOptions.Referer = searchPage.Url;
+                        }
+                        await jobPage.GotoAsync(listing.Url, gotoOptions);
+                        await WaitForGoogleRedirectSettleAsync(jobPage, cancellation.Token);
+                        await jobPage.BringToFrontAsync();
+                        await jobPage.WaitForTimeoutAsync(1000);
+
+                        resolvedJobUrl = CanonicalizeGreenhouseUrl(jobPage.Url);
+                        Console.WriteLine($"  Landed on: {jobPage.Url}");
                         if (ShouldSkipApplicationUrl(jobPage.Url))
                         {
                             Console.WriteLine($"Skipping excluded application URL after navigation: {jobPage.Url}");
                             continue;
                         }
+                        if (appliedJobs.Contains(resolvedJobUrl))
+                        {
+                            Console.WriteLine($"Skipping previously recorded application: {listing.Title}");
+                            continue;
+                        }
 
                         var bodyText = await NoTimeoutPlaywright.SafeGetBodyTextAsync(jobPage);
+                        if (JobClosedText.IsMatch(bodyText))
+                        {
+                            Console.WriteLine($"Skipping closed/unavailable Greenhouse posting: {listing.Title}");
+                            continue;
+                        }
                         if (Regex.IsMatch(bodyText, @"\b(?:already applied|application submitted|you applied)\b", RegexOptions.IgnoreCase))
                         {
                             Console.WriteLine($"Greenhouse shows this listing was already applied to: {listing.Title}");
-                            appliedJobs.Add(listing.Url);
+                            appliedJobs.Add(resolvedJobUrl);
                             await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
+                            continue;
+                        }
+
+                        var pageLocation = await ReadGreenhousePageLocationAsync(jobPage);
+                        if (!IsEligibleGreenhouseLocation(pageLocation, bodyText, jobPage.Url, listing.Title, listing.CardText))
+                        {
+                            var shownLocation = string.IsNullOrWhiteSpace(pageLocation) ? "(unspecified)" : pageLocation;
+                            Console.WriteLine($"Skipping non-US / non-remote Greenhouse listing ('{shownLocation}'): {listing.Title}");
                             continue;
                         }
 
                         var salaryCheckText = !string.IsNullOrWhiteSpace(listing.CardText)
                             ? $"{listing.CardText}\n{bodyText}"
                             : bodyText;
-                        if (!MinimumSalaryFilter.MeetsMinimumSalary(salaryCheckText, out var verifiedMinSalary, out var verifiedSalarySnippet))
+                        if (!MinimumSalaryFilter.MeetsMinimumSalary(salaryCheckText, out var verifiedMinSalary, out var verifiedMaxSalary, out var verifiedSalarySnippet))
                         {
-                            var reason = verifiedMinSalary > 0
-                                ? $"{verifiedSalarySnippet} (min ${verifiedMinSalary:N0})"
-                                : "no USD salary listed";
-                            Console.WriteLine($"Skipping listing without >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({reason}): {listing.Title}");
+                            var reason = verifiedMaxSalary > 0
+                                ? $"{verifiedSalarySnippet} (max ${verifiedMaxSalary:N0})"
+                                : verifiedSalarySnippet;
+                            Console.WriteLine($"Skipping listing with salary range below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} ({reason}): {listing.Title}");
                             continue;
                         }
-                        Console.WriteLine($"Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (min ${verifiedMinSalary:N0})");
+                        Console.WriteLine(string.IsNullOrWhiteSpace(verifiedSalarySnippet)
+                            ? $"No USD salary listed; proceeding under ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} range-or-unlisted rule."
+                            : $"Verified salary includes/exceeds ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (${verifiedMinSalary:N0}–${verifiedMaxSalary:N0})");
 
                         await CookieBannerAssistant.DismissIfPresentAsync(jobPage, maxAttempts: 3);
 
@@ -210,7 +284,7 @@ internal static class Program
                         IPage? applicationPage = null;
                         TailoredResumeArtifact? tailoredResume = null;
 
-                        if (applyControls.Count == 1 || (applyControls.Count == 0 && hasInlineForm))
+                        if (hasInlineForm || applyControls.Count >= 1)
                         {
                             if (resumeTailor is not null)
                             {
@@ -221,9 +295,16 @@ internal static class Program
                             }
                         }
 
-                        if (applyControls.Count == 1)
+                        if (hasInlineForm)
                         {
-                            Console.WriteLine("Opening the unique Apply control. The app will fill recognized fields and submit when required fields are valid.");
+                            Console.WriteLine("Application form is already visible on the Greenhouse job page; filling recognized fields.");
+                            applicationPage = jobPage;
+                        }
+                        else if (applyControls.Count >= 1)
+                        {
+                            Console.WriteLine(applyControls.Count == 1
+                                ? "Opening the Apply control. The app will fill recognized fields and submit when required fields are valid."
+                                : $"Found {applyControls.Count} Apply controls; clicking the primary Apply control...");
                             var pagesBeforeApply = context.Pages.ToHashSet();
                             await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(
                                 jobPage,
@@ -231,145 +312,153 @@ internal static class Program
                                 "Greenhouse",
                                 projectRoot,
                                 cancellation.Token);
-                            await jobPage.WaitForTimeoutAsync(1000);
+                            await jobPage.WaitForTimeoutAsync(1200);
                             applicationPopup = context.Pages.FirstOrDefault(page => !pagesBeforeApply.Contains(page));
                             if (applicationPopup is not null)
                             {
                                 NoTimeoutPlaywright.Configure(applicationPopup);
+                                await applicationPopup.BringToFrontAsync();
                                 Console.WriteLine($"The application opened in a separate browser tab: {applicationPopup.Url}");
                             }
                             applicationPage = applicationPopup ?? jobPage;
                         }
-                        else if (applyControls.Count == 0 && hasInlineForm)
-                        {
-                            Console.WriteLine("Application form is already visible on the job page; filling recognized fields.");
-                            applicationPage = jobPage;
-                        }
-                        else if (applyControls.Count > 1)
-                        {
-                            Console.WriteLine($"Several Apply controls ({applyControls.Count}) are visible; leaving the job page for inspection.");
-                            await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(jobPage, projectRoot, "Greenhouse", $"Multiple Apply controls ({applyControls.Count}) for {listing.Title}");
-                        }
                         else
                         {
-                            Console.WriteLine("No unique Apply control or inline form was found; leaving the job page open for inspection.");
+                            Console.WriteLine("No Apply control or inline form was found; leaving the job page open for inspection.");
                             await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(jobPage, projectRoot, "Greenhouse", $"No Apply control or inline form for {listing.Title}");
                         }
 
-                        if (applicationPage is not null)
+                        var continueFilling = true;
+                        while (continueFilling)
                         {
-                            activePage = applicationPage;
-                            if (ShouldSkipApplicationUrl(applicationPage.Url))
+                            continueFilling = false;
+                            if (applicationPage is not null && !applicationPage.IsClosed)
                             {
-                                Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
-                                continue;
+                                activePage = applicationPage;
+                                if (ShouldSkipApplicationUrl(applicationPage.Url))
+                                {
+                                    Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
+                                    break;
+                                }
+
+                                await CookieBannerAssistant.DismissIfPresentAsync(applicationPage, maxAttempts: 3);
+                                await SelectLinkedInReferralAsync(applicationPage);
+                                await CheckGdprConsentIfPresentAsync(applicationPage);
+                                var effectiveResumeText = tailoredResume?.MarkdownText ?? resumeText;
+                                var fillResult = await FillRequestedApplicationFieldsAsync(
+                                    applicationPage,
+                                    personalProfile,
+                                    string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
+                                    effectiveResumeText,
+                                    listing.Title,
+                                    cancellation.Token,
+                                    tailoredResume?.PdfPath);
+                                if (fillResult.FilledCount > 0)
+                                {
+                                    Console.WriteLine($"Filled {fillResult.FilledCount} recognized application field(s).");
+                                }
+                                if (fillResult.TimedOutWaitingForInput)
+                                {
+                                    keepCurrentJobTabs = true;
+                                    Console.WriteLine($"Keeping tab open for {listing.Title} and moving on to the next listing after 30 minutes without input.");
+                                    break;
+                                }
+
+                                var submitted = fillResult.AllQuestionsAnswered &&
+                                    await OfferApplicationSubmissionAsync(applicationPage, listing.Title, projectRoot);
+                                if (!fillResult.AllQuestionsAnswered)
+                                {
+                                    Console.WriteLine();
+                                    Console.WriteLine("===============================================================");
+                                    Console.WriteLine($"[ACTION REQUIRED] UNANSWERED QUESTIONS FOR: {listing.Title}");
+                                    foreach (var q in fillResult.UnansweredQuestions)
+                                    {
+                                        Console.WriteLine($"  * {q}");
+                                    }
+                                    Console.WriteLine("===============================================================");
+                                    Console.WriteLine();
+
+                                    await InteractiveBlockerResolver.WritePendingQuestionsAsync(
+                                        projectRoot,
+                                        "Greenhouse",
+                                        listing.Title,
+                                        listing.Url,
+                                        fillResult.UnansweredQuestions);
+                                    await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(
+                                        applicationPage,
+                                        projectRoot,
+                                        "Greenhouse",
+                                        $"Unanswered questions for {listing.Title}",
+                                        fillResult.UnansweredQuestions);
+                                }
+
+                                if (submitted && await WaitForSubmissionConfirmationAsync(applicationPage, cancellation.Token))
+                                {
+                                    appliedJobs.Add(resolvedJobUrl);
+                                    await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
+                                    Console.WriteLine("Greenhouse confirmed the application. Recorded as applied.");
+                                    InteractiveBlockerResolver.ClearPendingQuestions(projectRoot);
+                                    await DismissApplicationSuccessAndRestoreSearchAsync(applicationPage, searchPage);
+                                    break;
+                                }
+
+                                if (submitted)
+                                {
+                                    Console.WriteLine($"Submit was clicked for {listing.Title}, but confirmation was not detected yet.");
+                                    await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(applicationPage, projectRoot, "Greenhouse", $"Unconfirmed submission after Submit for {listing.Title}");
+                                }
                             }
 
-                            await CookieBannerAssistant.DismissIfPresentAsync(applicationPage, maxAttempts: 3);
-                            await SelectLinkedInReferralAsync(applicationPage);
-                            await CheckGdprConsentIfPresentAsync(applicationPage);
-                            var effectiveResumeText = tailoredResume?.MarkdownText ?? resumeText;
-                            var fillResult = await FillRequestedApplicationFieldsAsync(
-                                applicationPage,
-                                personalProfile,
-                                string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
-                                effectiveResumeText,
-                                listing.Title,
-                                cancellation.Token,
-                                tailoredResume?.PdfPath);
-                            if (fillResult.FilledCount > 0)
-                            {
-                                Console.WriteLine($"Filled {fillResult.FilledCount} recognized application field(s).");
-                            }
-                            if (fillResult.TimedOutWaitingForInput)
+                            if (Console.IsInputRedirected)
                             {
                                 keepCurrentJobTabs = true;
-                                Console.WriteLine($"Keeping tab open for {listing.Title} and moving on to the next listing after 30 minutes without input.");
-                                continue;
+                                Console.WriteLine($"Leaving application tab open for {listing.Title} and continuing to the next listing (non-interactive console).");
+                                break;
                             }
 
-                            var submitted = fillResult.AllQuestionsAnswered &&
-                                await OfferApplicationSubmissionAsync(applicationPage, listing.Title, projectRoot);
-                            if (!fillResult.AllQuestionsAnswered)
+                            Console.WriteLine("Complete the application in the browser if you want to apply.");
+                            Console.WriteLine("After submitting, type A and press Enter to record it. Type C to continue filling out the application, S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
+                            var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
+                            if (actionResult.TimedOut)
                             {
-                                Console.WriteLine();
-                                Console.WriteLine("===============================================================");
-                                Console.WriteLine($"[ACTION REQUIRED] UNANSWERED QUESTIONS FOR: {listing.Title}");
-                                foreach (var q in fillResult.UnansweredQuestions)
+                                keepCurrentJobTabs = true;
+                                break;
+                            }
+                            var action = actionResult.Value?.Trim();
+                            if (action?.Equals("C", StringComparison.OrdinalIgnoreCase) == true)
+                            {
+                                var newestTab = context.Pages.LastOrDefault(p => p != searchPage && !p.IsClosed);
+                                applicationPage = newestTab ?? (applicationPage is not null && !applicationPage.IsClosed ? applicationPage : jobPage);
+                                if (!applicationPage.IsClosed)
                                 {
-                                    Console.WriteLine($"  * {q}");
+                                    await applicationPage.BringToFrontAsync();
                                 }
-                                Console.WriteLine("===============================================================");
-                                Console.WriteLine();
-
-                                await InteractiveBlockerResolver.WritePendingQuestionsAsync(
-                                    projectRoot,
-                                    "Greenhouse",
-                                    listing.Title,
-                                    listing.Url,
-                                    fillResult.UnansweredQuestions);
-                                await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(
-                                    applicationPage,
-                                    projectRoot,
-                                    "Greenhouse",
-                                    $"Unanswered questions for {listing.Title}",
-                                    fillResult.UnansweredQuestions);
-                            }
-
-                            if (submitted && await WaitForSubmissionConfirmationAsync(applicationPage, cancellation.Token))
-                            {
-                                appliedJobs.Add(listing.Url);
-                                await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
-                                Console.WriteLine("Greenhouse confirmed the application. Recorded as applied.");
-                                InteractiveBlockerResolver.ClearPendingQuestions(projectRoot);
-                                await DismissApplicationSuccessAndRestoreSearchAsync(applicationPage, searchPage);
+                                Console.WriteLine("Continuing to fill out the application...");
+                                continueFilling = true;
                                 continue;
                             }
-
-                            if (submitted)
+                            if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
                             {
-                                Console.WriteLine($"Submit was clicked for {listing.Title}, but confirmation was not detected yet.");
-                                await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(applicationPage, projectRoot, "Greenhouse", $"Unconfirmed submission after Submit for {listing.Title}");
+                                appliedJobs.Add(resolvedJobUrl);
+                                await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
+                                Console.WriteLine("Recorded as applied.");
+                                var completedPage = applicationPopup ?? jobPage;
+                                if (await HasSubmissionConfirmationAsync(completedPage))
+                                {
+                                    await DismissApplicationSuccessAndRestoreSearchAsync(completedPage, searchPage);
+                                }
                             }
-                        }
-
-                        if (Console.IsInputRedirected)
-                        {
-                            keepCurrentJobTabs = true;
-                            Console.WriteLine($"Leaving application tab open for {listing.Title} and continuing to the next listing (non-interactive console).");
-                            continue;
-                        }
-
-                        Console.WriteLine("Complete the application in the browser if you want to apply.");
-                        Console.WriteLine("After submitting, type A and press Enter to record it. Type S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
-                        var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
-                        if (actionResult.TimedOut)
-                        {
-                            keepCurrentJobTabs = true;
-                            continue;
-                        }
-                        var action = actionResult.Value?.Trim();
-                        if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            appliedJobs.Add(listing.Url);
-                            await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
-                            Console.WriteLine("Recorded as applied.");
-                            var completedPage = applicationPopup ?? jobPage;
-                            if (await HasSubmissionConfirmationAsync(completedPage))
+                            else if (action?.Equals("S", StringComparison.OrdinalIgnoreCase) == true)
                             {
-                                await DismissApplicationSuccessAndRestoreSearchAsync(completedPage, searchPage);
+                                Console.WriteLine("Skipped without recording.");
                             }
-                        }
-                        else if (action?.Equals("S", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            Console.WriteLine("Skipped without recording.");
-                        }
-                        else if (action is null)
-                        {
-                            keepCurrentJobTabs = true;
-                            keepJobPagesForTroubleshooting = true;
-                            keepOpenReason = $"Console input ended while reviewing {listing.Title}.";
-                            return 0;
+                            else if (action is null)
+                            {
+                                keepCurrentJobTabs = true;
+                                keepJobPagesForTroubleshooting = true;
+                                keepOpenReason = $"Console input ended while reviewing {listing.Title}.";
+                                return 0;
+                            }
                         }
                     }
                     catch
@@ -391,6 +480,15 @@ internal static class Program
                     }
                 }
 
+                var movedToNextPage = useSerperApi
+                    ? serperRawCount > 0 && pageNumber < 10
+                    : await AdvanceGoogleNextPageAsync(searchPage, cancellation.Token);
+                if (movedToNextPage)
+                {
+                    pageNumber++;
+                    continue;
+                }
+
                 if (Console.IsInputRedirected)
                 {
                     keepOpenReason = $"Greenhouse finished scanning {newListings.Count} listing(s) on this page.";
@@ -399,12 +497,18 @@ internal static class Program
                 }
 
                 Console.WriteLine();
-                Console.WriteLine("Scan finished. Scroll or adjust the search in the Greenhouse tab, then press Enter to scan new results.");
-                Console.WriteLine("Type Q and press Enter to exit.");
+                Console.WriteLine("Reached the end of Greenhouse search results.");
+                Console.WriteLine(useSerperApi
+                    ? "Press Enter to scan again, or type Q and press Enter to exit."
+                    : "Adjust the search or scroll in the browser, then press Enter to scan new results. Type Q and press Enter to exit.");
                 var next = Console.ReadLine();
                 if (next is null || next.Trim().Equals("Q", StringComparison.OrdinalIgnoreCase))
                 {
                     break;
+                }
+                if (useSerperApi)
+                {
+                    pageNumber = 1;
                 }
             }
 
@@ -1148,13 +1252,285 @@ internal static class Program
             }
         }
 
+        // Preserve Google search pagination instead of reloading page 1.
         if (!searchPage.IsClosed)
         {
-            await searchPage.GotoAsync(
-                SearchUrl,
-                new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
-            Console.WriteLine("Restored the Greenhouse search with your filters after application confirmation.");
+            await searchPage.BringToFrontAsync();
         }
+    }
+
+    private static async Task DismissGoogleConsentIfPresentAsync(IPage page)
+    {
+        var selectors = new[] { "button:has-text('Accept all')", "button:has-text('I agree')", "button[id='L2AGLb']" };
+        foreach (var selector in selectors)
+        {
+            try
+            {
+                var loc = page.Locator(selector);
+                if (await loc.CountAsync() > 0 && await loc.First.IsVisibleAsync())
+                {
+                    await loc.First.ClickAsync();
+                    await page.WaitForTimeoutAsync(1000);
+                    return;
+                }
+            }
+            catch (PlaywrightException)
+            {
+            }
+        }
+    }
+
+    private static async Task<bool> HasVisibleGoogleCaptchaAsync(IPage page)
+    {
+        if (page.IsClosed)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (page.Url.Contains("/sorry/", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var captchaFrames = page.Locator("iframe[src*='recaptcha' i], iframe[src*='hcaptcha' i], iframe[src*='turnstile' i], #captcha-form");
+            for (var i = 0; i < await captchaFrames.CountAsync(); i++)
+            {
+                if (await captchaFrames.Nth(i).IsVisibleAsync())
+                {
+                    return true;
+                }
+            }
+
+            var body = await NoTimeoutPlaywright.SafeGetBodyTextAsync(page);
+            return Regex.IsMatch(body, @"unusual\s+traffic\s+from\s+your\s+computer\s+network|our\s+systems\s+have\s+detected\s+unusual\s+traffic", RegexOptions.IgnoreCase);
+        }
+        catch (PlaywrightException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<bool> WaitForGoogleCaptchaIfPresentAsync(IPage page, CancellationToken cancellationToken)
+    {
+        if (!await HasVisibleGoogleCaptchaAsync(page))
+        {
+            return true;
+        }
+
+        Console.Write("\a");
+        Console.WriteLine();
+        Console.WriteLine("===============================================================");
+        Console.WriteLine("[ACTION REQUIRED] Google asked for human verification / CAPTCHA.");
+        Console.WriteLine("Please complete the verification directly in the browser window. The runner will automatically continue once Google search results appear.");
+        Console.WriteLine("===============================================================");
+        Console.WriteLine();
+
+        while (!cancellationToken.IsCancellationRequested && !page.IsClosed)
+        {
+            await page.WaitForTimeoutAsync(1000);
+            if (!await HasVisibleGoogleCaptchaAsync(page))
+            {
+                await page.WaitForTimeoutAsync(1000);
+                Console.WriteLine("Google search results are ready; resuming scan.");
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<List<JobListing>> ReadGoogleGreenhouseListingsAsync(IPage page)
+    {
+        var results = await SearchEngineFallbackHelper.ReadCurrentSearchPageResultsAsync(page, RequiredTargetDomain);
+        return BuildGreenhouseListingsFromResults(results);
+    }
+
+    private static List<JobListing> BuildGreenhouseListingsFromResults(List<SearchEngineResult> results)
+    {
+        var listings = new List<JobListing>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var probe in results)
+        {
+            var key = probe.IsSearchEngineRedirect ? probe.Href.Trim() : CanonicalizeGreenhouseUrl(probe.Href);
+            if (!seen.Add(key))
+            {
+                continue;
+            }
+
+            var title = Regex.Replace(probe.Title ?? "", @"^Job\s+Application\s+for\s+", "", RegexOptions.IgnoreCase).Trim();
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                title = "Greenhouse job";
+            }
+            var remoteLabel = RemoteLocationFilter.ExtractRemoteLabelFromCardText(probe.Snippet) ?? "";
+            listings.Add(new JobListing(title, probe.Href, remoteLabel, probe.Snippet));
+        }
+
+        return listings;
+    }
+
+    private static Task WaitForGoogleRedirectSettleAsync(IPage page, CancellationToken cancellationToken) =>
+        SearchEngineFallbackHelper.WaitForSearchRedirectSettleAsync(page, cancellationToken);
+
+    private static string CanonicalizeGreenhouseUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            ? $"{uri.Scheme}://{uri.Host}{uri.AbsolutePath.TrimEnd('/')}"
+            : url.Trim();
+
+    private static async Task<string> ReadGreenhousePageLocationAsync(IPage page)
+    {
+        try
+        {
+            return await page.EvaluateAsync<string>(
+                """
+                () => {
+                    const selectors = ['.location', '.job__location', '[class*="location" i]', '[data-testid*="location" i]'];
+                    const parts = [];
+                    for (const sel of selectors) {
+                        document.querySelectorAll(sel).forEach(el => {
+                            if (el.closest('form, header, nav, footer')) return;
+                            const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+                            if (t && t.length <= 120) parts.push(t);
+                        });
+                    }
+                    return parts.slice(0, 4).join(' | ');
+                }
+                """);
+        }
+        catch (PlaywrightException)
+        {
+            return "";
+        }
+    }
+
+    private static bool IsEligibleGreenhouseLocation(string locationText, string bodyText, string pageUrl, string title, string snippet)
+    {
+        if (RemoteLocationFilter.IsEligibleRemoteLocationText(locationText))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(locationText))
+        {
+            var hasNonUs = NonUsCountryOnlyPattern.IsMatch(locationText);
+            var hasUs = UsLocationSignalPattern.IsMatch(locationText);
+            var mentionsRemote = Regex.IsMatch(locationText, @"\bremote\b", RegexOptions.IgnoreCase);
+            if (hasNonUs && !hasUs)
+            {
+                return false;
+            }
+            if (mentionsRemote && (!hasNonUs || hasUs))
+            {
+                return true;
+            }
+        }
+
+        var combinedContext = $"{Uri.UnescapeDataString(pageUrl ?? "")}\n{title}\n{snippet}\n{bodyText}";
+        var hasNonUsOnlyInLocation = !string.IsNullOrWhiteSpace(locationText) &&
+                                     NonUsCountryOnlyPattern.IsMatch(locationText) &&
+                                     !UsLocationSignalPattern.IsMatch(locationText);
+        if (hasNonUsOnlyInLocation)
+        {
+            return false;
+        }
+
+        var mentionsRemoteAnywhere = Regex.IsMatch(combinedContext, @"\bremote\b", RegexOptions.IgnoreCase);
+        var hasUsSignal = UsLocationSignalPattern.IsMatch(combinedContext);
+        var hasNonUsInTitleOrUrl = NonUsCountryOnlyPattern.IsMatch($"{Uri.UnescapeDataString(pageUrl ?? "")}\n{title}");
+        return mentionsRemoteAnywhere && (hasUsSignal || !hasNonUsInTitleOrUrl);
+    }
+
+    private static async Task<bool> TryRecoverGooglePast24HoursViaUiAsync(IPage page, CancellationToken cancellationToken)
+    {
+        if (page.IsClosed)
+        {
+            return false;
+        }
+
+        Console.WriteLine("Google returned 0 results for direct tbs=qdr:d URL; opening base search and applying Tools -> Past 24 hours...");
+        await page.GotoAsync(BaseSearchUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
+        await page.WaitForTimeoutAsync(1500);
+        await DismissGoogleConsentIfPresentAsync(page);
+        if (!await WaitForGoogleCaptchaIfPresentAsync(page, cancellationToken))
+        {
+            return false;
+        }
+
+        if ((await ReadGoogleGreenhouseListingsAsync(page)).Count == 0)
+        {
+            return await SearchEngineFallbackHelper.TryFallbackToBingOrDuckDuckGoAsync(page, SearchQuery, RequiredTargetDomain, cancellationToken);
+        }
+
+        try
+        {
+            foreach (var sel in new[] { "#hdtb-tls", "div[role='button']:has-text('Tools')", "button:has-text('Tools')" })
+            {
+                var loc = page.Locator(sel);
+                if (await loc.CountAsync() > 0 && await loc.First.IsVisibleAsync())
+                {
+                    await loc.First.ClickAsync();
+                    await page.WaitForTimeoutAsync(600);
+                    break;
+                }
+            }
+
+            foreach (var sel in new[] { "div[role='button']:has-text('Any time')", "span:has-text('Any time')", "[aria-label='Any time']" })
+            {
+                var loc = page.Locator(sel);
+                if (await loc.CountAsync() > 0 && await loc.First.IsVisibleAsync())
+                {
+                    await loc.First.ClickAsync();
+                    await page.WaitForTimeoutAsync(600);
+                    break;
+                }
+            }
+
+            foreach (var sel in new[] { "a:has-text('Past 24 hours')", "[role='menuitem']:has-text('Past 24 hours')", "a[href*='qdr:d']" })
+            {
+                var loc = page.Locator(sel);
+                if (await loc.CountAsync() > 0 && await loc.First.IsVisibleAsync())
+                {
+                    Console.WriteLine("Applying Google UI filter: Past 24 hours...");
+                    await loc.First.ClickAsync();
+                    await page.WaitForTimeoutAsync(2000);
+                    if (!await WaitForGoogleCaptchaIfPresentAsync(page, cancellationToken))
+                    {
+                        return false;
+                    }
+                    if ((await ReadGoogleGreenhouseListingsAsync(page)).Count > 0)
+                    {
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
+        catch (PlaywrightException)
+        {
+        }
+
+        if (await SearchEngineFallbackHelper.TryFallbackToBingOrDuckDuckGoAsync(page, SearchQuery, RequiredTargetDomain, cancellationToken))
+        {
+            return true;
+        }
+
+        Console.WriteLine("Bing/DuckDuckGo fallback returned 0 results; trying Google base search...");
+        await page.GotoAsync(BaseSearchUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
+        await page.WaitForTimeoutAsync(1500);
+        return await WaitForGoogleCaptchaIfPresentAsync(page, cancellationToken);
+    }
+
+    private static async Task<bool> AdvanceGoogleNextPageAsync(IPage page, CancellationToken cancellationToken)
+    {
+        var advanced = await SearchEngineFallbackHelper.AdvanceSearchNextPageAsync(page, cancellationToken, RequiredTargetDomain);
+        if (advanced && (page.Url ?? "").Contains("google.", StringComparison.OrdinalIgnoreCase))
+        {
+            await WaitForGoogleCaptchaIfPresentAsync(page, cancellationToken);
+        }
+        return advanced;
     }
 
     private static async Task<List<JobListing>> ReadListingsAsync(IPage page)
@@ -1325,6 +1701,18 @@ internal static class Program
     }
 
     private sealed record JobListing(string Title, string Url, string RemoteLabel = "", string CardText = "");
+
+    private sealed class GoogleResultProbe
+    {
+        [JsonPropertyName("href")]
+        public string Href { get; set; } = "";
+
+        [JsonPropertyName("title")]
+        public string Title { get; set; } = "";
+
+        [JsonPropertyName("snippet")]
+        public string Snippet { get; set; } = "";
+    }
 
     private sealed class ConsoleTeeWriter : TextWriter
     {

@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "Job Applicator Autofill",
+  "version": "1.0.0",
+  "description": "Personal job application autofill assistant for iCIMS (including nested iframes), Greenhouse, Ashby, Lever, Workday, Dropbox, and general ATS forms — backed by personal.md.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Job Applicator Autofill (Alt+Shift+F)"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "commands": {
+    "fill-active-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+F"
+      },
+      "description": "Fill application fields on the active tab (all frames)"
+    },
+    "next-queued-job": {
+      "suggested_key": {
+        "default": "Alt+Shift+N"
+      },
+      "description": "Mark current queued job Applied and open the next queued job"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "matcher.js",
+        "content.js"
+      ],
+      "css": [
+        "hud.css"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "default-profile.json"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

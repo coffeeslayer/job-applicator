@@ -1,0 +1,123 @@
+/* Job Applicator Autofill — In-page floating HUD and required-field highlights */
+
+#ja-autofill-hud {
+  position: fixed !important;
+  right: 18px !important;
+  bottom: 18px !important;
+  z-index: 2147483647 !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 7px 10px !important;
+  border-radius: 999px !important;
+  background: rgba(15, 23, 42, 0.94) !important;
+  color: #f8fafc !important;
+  border: 1px solid rgba(148, 163, 184, 0.32) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34) !important;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+  font-size: 12px !important;
+  line-height: 1.2 !important;
+  backdrop-filter: blur(8px) !important;
+}
+
+#ja-autofill-hud button {
+  appearance: none !important;
+  border: none !important;
+  border-radius: 999px !important;
+  padding: 5px 11px !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+  transition: background-color 0.14s ease, transform 0.08s ease !important;
+  white-space: nowrap !important;
+}
+
+#ja-autofill-hud button:active {
+  transform: scale(0.97) !important;
+}
+
+#ja-hud-fill {
+  background: #2563eb !important;
+  color: #ffffff !important;
+}
+
+#ja-hud-fill:hover {
+  background: #1d4ed8 !important;
+}
+
+#ja-hud-work {
+  background: #334155 !important;
+  color: #e2e8f0 !important;
+}
+
+#ja-hud-work:hover {
+  background: #475569 !important;
+}
+
+#ja-hud-resume {
+  background: #0f766e !important;
+  color: #ffffff !important;
+}
+
+#ja-hud-resume:hover {
+  background: #0d9488 !important;
+}
+
+#ja-hud-applied {
+  background: #16a34a !important;
+  color: #ffffff !important;
+}
+
+#ja-hud-applied:hover {
+  background: #15803d !important;
+}
+
+#ja-hud-skip {
+  background: #475569 !important;
+  color: #f1f5f9 !important;
+}
+
+#ja-hud-skip:hover {
+  background: #64748b !important;
+}
+
+#ja-hud-queue-sep {
+  width: 1px !important;
+  height: 16px !important;
+  background: rgba(148, 163, 184, 0.35) !important;
+  margin: 0 2px !important;
+}
+
+#ja-hud-status {
+  color: #cbd5e1 !important;
+  font-size: 11px !important;
+  padding: 0 4px !important;
+  max-width: 170px !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
+#ja-hud-status:empty {
+  display: none !important;
+}
+
+#ja-hud-close {
+  background: transparent !important;
+  color: #94a3b8 !important;
+  padding: 3px 7px !important;
+  font-size: 15px !important;
+  line-height: 1 !important;
+}
+
+#ja-hud-close:hover {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+}
+
+/* Highlight unanswered required fields after a fill pass */
+.ja-autofill-missing-required {
+  outline: 2px solid #f59e0b !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.22) !important;
+}

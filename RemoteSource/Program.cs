@@ -22,15 +22,23 @@ internal static class Program
         @"greenhouse\.io|ashbyhq\.com|lever\.co|smartrecruiters\.com|workable\.com|rippling\.com|bamboohr\.com|icims\.com|jobvite\.com|gem\.com|dover\.com|pinpointhq\.com|recruitee\.com|breezy\.hr|jazz\.co",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ApplyButtonName = new(
-        @"^\s*(?:easy\s+)?apply(?:\s+(?:now|here|online|directly|for\s+this\s+(?:role|job|position)|to\s+(?:role|job|position)|on\s+company\s+site))?\s*$",
+        @"^\s*(?:(?:easy|quick)\s+)?apply(?:\s+(?:now|here|online|directly|externally|for\s+(?:this\s+)?(?:role|job|position)|to\s+(?:this\s+)?(?:role|job|position)|on\s+company(?:\s+(?:site|website))?))?\s*$|^\s*(?:start|begin)\s+(?:your\s+)?application\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex AgreementButtonName = new(
+        @"^\s*(?:i\s+)?(?:agree|accept|accept\s+and\s+continue|agree\s+and\s+continue|i\s+accept|acknowledge\s+and\s+continue)\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex PreferredSubmitButtonName = new(
-        @"^\s*(?:submit(?:\s+application)?|send(?:\s+application)?|finish(?:\s+application)?|complete\s+application)\s*$",
+        @"^\s*(?:submit(?:\s+(?:your\s+)?application)?|send(?:\s+(?:your\s+)?application)?|finish(?:\s+(?:your\s+)?application)?|complete\s+(?:your\s+)?application)\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex SubmitButtonName = new(
-        @"^\s*(?:submit(?:\s+application)?|send(?:\s+application)?|apply(?:\s+now)?|finish(?:\s+application)?)\s*$",
+        @"^\s*(?:submit(?:\s+(?:your\s+)?application)?|send(?:\s+(?:your\s+)?application)?|apply(?:\s+now)?|finish(?:\s+(?:your\s+)?application)?)\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex NextButtonName = new(@"^\s*(?:next|continue|review|proceed)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex EmbeddedAtsIframeSrc = new(
+        @"greenhouse\.io/embed|boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.ashbyhq\.com|jobs\.lever\.co",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex NextButtonName = new(
+        @"^\s*(?:save\s*(?:&|and)\s*(?:continue|next)|upload\s*(?:&|and)\s*continue|next(?:\s+step)?|continue(?:\s+(?:application|to\s+next(?:\s+step)?))?|review(?:\s+application)?|proceed)\s*[>→»]?\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ConfirmationText = new(
         @"application (?:has been|was) (?:submitted|sent|received)|thank(?:s| you) for applying|we have received your application|successfully submitted|your application is on its way",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -58,6 +66,7 @@ internal static class Program
         var resumePath = Path.Combine(projectRoot, "resume.md");
         var resumeText = File.Exists(resumePath) ? await File.ReadAllTextAsync(resumePath) : "";
         LoadDotEnv(Path.Combine(runnerDirectory, ".env"));
+        LoadDotEnv(Path.Combine(projectRoot, ".env"));
 
         LocalModelAnswerClient? localModel = null;
         var modelConfiguration = LocalModelConfiguration.FromEnvironment();
@@ -120,13 +129,13 @@ internal static class Program
             await searchPage.GotoAsync(SearchUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
             await searchPage.WaitForTimeoutAsync(1500);
             await CookieBannerAssistant.DismissIfPresentAsync(searchPage, maxAttempts: 4);
-            await WaitForSignInIfRedirectedAsync(searchPage, projectRoot, cancellation.Token);
+            await EnsureSignedInAsync(searchPage, projectRoot, cancellation.Token);
 
             var scannedThisRun = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             while (!searchPage.IsClosed)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
-                await WaitForSignInIfRedirectedAsync(searchPage, projectRoot, cancellation.Token);
+                await EnsureSignedInAsync(searchPage, projectRoot, cancellation.Token);
 
                 var listings = await WaitForListingsAsync(searchPage, TimeSpan.FromSeconds(15), cancellation.Token);
                 if (listings.Count == 0)
@@ -184,10 +193,12 @@ internal static class Program
                         Console.WriteLine($"Skipping non-US remote listing ('{listing.RemoteLabel}'): {listing.DisplayName}");
                         continue;
                     }
-                    if (MinimumSalaryFilter.TryExtractMinimumSalaryFromText(listing.CardText, out var cardMinSalary, out var cardSalarySnippet) &&
-                        cardMinSalary < MinimumSalaryFilter.MinimumAnnualSalaryUsd)
+                    if (!MinimumSalaryFilter.MeetsMinimumSalary(listing.CardText, out _, out var cardMaxSalary, out var cardSalarySnippet))
                     {
-                        Console.WriteLine($"Skipping listing below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({cardSalarySnippet}, min ${cardMinSalary:N0}): {listing.DisplayName}");
+                        var reason = cardMaxSalary > 0
+                            ? $"{cardSalarySnippet}, max ${cardMaxSalary:N0}"
+                            : cardSalarySnippet;
+                        Console.WriteLine($"Skipping listing with salary range below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} ({reason}): {listing.DisplayName}");
                         continue;
                     }
 
@@ -262,15 +273,17 @@ internal static class Program
                         var salaryCheckText = !string.IsNullOrWhiteSpace(listing.CardText)
                             ? $"{listing.CardText}\n{pageBodyForSalary}"
                             : pageBodyForSalary;
-                        if (!MinimumSalaryFilter.MeetsMinimumSalary(salaryCheckText, out var verifiedMinSalary, out var verifiedSalarySnippet))
+                        if (!MinimumSalaryFilter.MeetsMinimumSalary(salaryCheckText, out var verifiedMinSalary, out var verifiedMaxSalary, out var verifiedSalarySnippet))
                         {
-                            var reason = verifiedMinSalary > 0
-                                ? $"{verifiedSalarySnippet} (min ${verifiedMinSalary:N0})"
-                                : "no USD salary listed";
-                            Console.WriteLine($"Skipping listing without >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({reason}): {resolvedTitle}");
+                            var reason = verifiedMaxSalary > 0
+                                ? $"{verifiedSalarySnippet} (max ${verifiedMaxSalary:N0})"
+                                : verifiedSalarySnippet;
+                            Console.WriteLine($"Skipping listing with salary range below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} ({reason}): {resolvedTitle}");
                             continue;
                         }
-                        Console.WriteLine($"Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (min ${verifiedMinSalary:N0})");
+                        Console.WriteLine(string.IsNullOrWhiteSpace(verifiedSalarySnippet)
+                            ? $"No USD salary listed; proceeding under ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} range-or-unlisted rule."
+                            : $"Verified salary includes/exceeds ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (${verifiedMinSalary:N0}–${verifiedMaxSalary:N0})");
 
                         var effectiveListing = listing with { Title = resolvedTitle, Company = resolvedCompany };
 
@@ -308,7 +321,7 @@ internal static class Program
                                 if (applicationPopup is not null)
                                 {
                                     NoTimeoutPlaywright.Configure(applicationPopup);
-                                    await applicationPopup.WaitForTimeoutAsync(1000);
+                                    await WaitForExternalPageSettleAsync(applicationPopup, cancellation.Token);
                                     Console.WriteLine($"Application opened in a separate browser tab: {applicationPopup.Url}");
                                 }
                                 applicationPage = applicationPopup ?? jobPage;
@@ -324,84 +337,101 @@ internal static class Program
                             applicationPage = jobPage;
                         }
 
-                        if (applicationPage is not null)
+                        var continueFilling = true;
+                        while (continueFilling)
                         {
-                            activePage = applicationPage;
-                            if (ShouldSkipApplicationUrl(applicationPage.Url))
+                            continueFilling = false;
+                            if (applicationPage is not null && !applicationPage.IsClosed)
                             {
-                                Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
-                                continue;
+                                activePage = applicationPage;
+                                if (ShouldSkipApplicationUrl(applicationPage.Url))
+                                {
+                                    Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
+                                    break;
+                                }
+
+                                await CookieBannerAssistant.DismissIfPresentAsync(applicationPage, maxAttempts: 3);
+
+                                var outcome = await CompleteApplicationAsync(
+                                    applicationPage,
+                                    effectiveListing,
+                                    personalProfile,
+                                    string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
+                                    effectiveResumeText,
+                                    tailoredResume?.PdfPath,
+                                    projectRoot,
+                                    cancellation.Token);
+
+                                if (outcome == ApplicationOutcome.SubmittedConfirmed)
+                                {
+                                    appliedJobs.Add(listing.Key);
+                                    await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
+                                    Console.WriteLine($"Employer confirmed the application for {effectiveListing.DisplayName}. Recorded as applied.");
+                                    break;
+                                }
+                                if (outcome == ApplicationOutcome.TimedOutWaitingForInput)
+                                {
+                                    keepCurrentJobTabs = true;
+                                    Console.WriteLine($"Keeping tab open for {effectiveListing.DisplayName} and moving on to the next listing after 30 minutes without input.");
+                                    break;
+                                }
+                                if (outcome == ApplicationOutcome.NeedsManual)
+                                {
+                                    Console.WriteLine("Some fields need your input; leaving the application tab open for review.");
+                                }
+                                else if (outcome == ApplicationOutcome.SubmittedUnconfirmed)
+                                {
+                                    Console.WriteLine("Submit was clicked, but no confirmation message was detected. Check the open tab before recording it.");
+                                    await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(applicationPage, projectRoot, "RemoteSource", $"Submitted unconfirmed for {effectiveListing.DisplayName}");
+                                }
                             }
 
-                            await CookieBannerAssistant.DismissIfPresentAsync(applicationPage, maxAttempts: 3);
+                            if (Console.IsInputRedirected)
+                            {
+                                keepCurrentJobTabs = true;
+                                Console.WriteLine($"Leaving application tab open for {effectiveListing.DisplayName} and continuing to the next listing (non-interactive console).");
+                                break;
+                            }
 
-                            var outcome = await CompleteApplicationAsync(
-                                applicationPage,
-                                effectiveListing,
-                                personalProfile,
-                                string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
-                                effectiveResumeText,
-                                tailoredResume?.PdfPath,
-                                projectRoot,
-                                cancellation.Token);
-
-                            if (outcome == ApplicationOutcome.SubmittedConfirmed)
+                            Console.Write("\a");
+                            Console.WriteLine("Complete the application in the browser if you want to apply.");
+                            Console.WriteLine("After submitting, type A and press Enter to record it. Type C to continue filling out the application, S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
+                            var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
+                            if (actionResult.TimedOut)
+                            {
+                                keepCurrentJobTabs = true;
+                                break;
+                            }
+                            var action = actionResult.Value?.Trim();
+                            if (action?.Equals("C", StringComparison.OrdinalIgnoreCase) == true)
+                            {
+                                var newestTab = context.Pages.LastOrDefault(p => p != searchPage && !p.IsClosed);
+                                applicationPage = newestTab ?? (applicationPage is not null && !applicationPage.IsClosed ? applicationPage : jobPage);
+                                if (!applicationPage.IsClosed)
+                                {
+                                    await applicationPage.BringToFrontAsync();
+                                }
+                                Console.WriteLine("Continuing to fill out the application...");
+                                continueFilling = true;
+                                continue;
+                            }
+                            if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
                             {
                                 appliedJobs.Add(listing.Key);
                                 await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
-                                Console.WriteLine($"Employer confirmed the application for {effectiveListing.DisplayName}. Recorded as applied.");
-                                continue;
+                                Console.WriteLine("Recorded as applied.");
                             }
-                            if (outcome == ApplicationOutcome.TimedOutWaitingForInput)
+                            else if (action?.Equals("S", StringComparison.OrdinalIgnoreCase) == true)
+                            {
+                                Console.WriteLine("Skipped without recording.");
+                            }
+                            else if (action is null)
                             {
                                 keepCurrentJobTabs = true;
-                                Console.WriteLine($"Keeping tab open for {effectiveListing.DisplayName} and moving on to the next listing after 30 minutes without input.");
-                                continue;
+                                keepJobPagesForTroubleshooting = true;
+                                keepOpenReason = $"Console input ended while reviewing {effectiveListing.DisplayName}.";
+                                return 0;
                             }
-                            if (outcome == ApplicationOutcome.NeedsManual)
-                            {
-                                Console.WriteLine("Some fields need your input; leaving the application tab open for review.");
-                            }
-                            else if (outcome == ApplicationOutcome.SubmittedUnconfirmed)
-                            {
-                                Console.WriteLine("Submit was clicked, but no confirmation message was detected. Check the open tab before recording it.");
-                                await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(applicationPage, projectRoot, "RemoteSource", $"Submitted unconfirmed for {effectiveListing.DisplayName}");
-                            }
-                        }
-
-                        if (Console.IsInputRedirected)
-                        {
-                            keepCurrentJobTabs = true;
-                            Console.WriteLine($"Leaving application tab open for {effectiveListing.DisplayName} and continuing to the next listing (non-interactive console).");
-                            continue;
-                        }
-
-                        Console.Write("\a");
-                        Console.WriteLine("Complete the application in the browser if you want to apply.");
-                        Console.WriteLine("After submitting, type A and press Enter to record it. Type S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
-                        var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
-                        if (actionResult.TimedOut)
-                        {
-                            keepCurrentJobTabs = true;
-                            continue;
-                        }
-                        var action = actionResult.Value?.Trim();
-                        if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            appliedJobs.Add(listing.Key);
-                            await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
-                            Console.WriteLine("Recorded as applied.");
-                        }
-                        else if (action?.Equals("S", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            Console.WriteLine("Skipped without recording.");
-                        }
-                        else if (action is null)
-                        {
-                            keepCurrentJobTabs = true;
-                            keepJobPagesForTroubleshooting = true;
-                            keepOpenReason = $"Console input ended while reviewing {effectiveListing.DisplayName}.";
-                            return 0;
                         }
                     }
                     catch
@@ -486,6 +516,189 @@ internal static class Program
         url.Contains("/auth", StringComparison.OrdinalIgnoreCase);
 
     private static bool ShouldSkipApplicationUrl(string url) => SkippedApplicationHost.IsMatch(url);
+
+    private static readonly Regex SignInControlName = new(
+        @"^\s*(?:sign\s*in|log\s*in)\s*$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static async Task EnsureSignedInAsync(IPage page, string projectRoot, CancellationToken cancellationToken)
+    {
+        if (page.IsClosed || !IsRemoteSourceHost(page.Url))
+        {
+            return;
+        }
+
+        var email = Environment.GetEnvironmentVariable("REMOTESOURCE_EMAIL")?.Trim();
+        var password = Environment.GetEnvironmentVariable("REMOTESOURCE_PASSWORD");
+        var hasCredentials = !string.IsNullOrWhiteSpace(email) && !string.IsNullOrWhiteSpace(password);
+
+        var onSignInPage = IsSignInUrl(page.Url);
+        ILocator? signInTrigger = null;
+        if (!onSignInPage)
+        {
+            signInTrigger = await FindVisibleSignInTriggerAsync(page);
+            if (signInTrigger is null)
+            {
+                return;
+            }
+            if (!hasCredentials)
+            {
+                return;
+            }
+
+            Console.WriteLine("RemoteSource appears logged out; clicking Sign In...");
+            await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, signInTrigger, "RemoteSource", projectRoot, cancellationToken);
+            await page.WaitForTimeoutAsync(1500);
+        }
+
+        if (hasCredentials)
+        {
+            var submitted = await TrySubmitRemoteSourceCredentialsAsync(page, email!, password!, projectRoot, cancellationToken);
+            if (submitted)
+            {
+                for (var wait = 0; wait < 16 && !page.IsClosed; wait++)
+                {
+                    await page.WaitForTimeoutAsync(500);
+                    if (!IsSignInUrl(page.Url) && await FindVisibleSignInTriggerAsync(page) is null)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        await WaitForSignInIfRedirectedAsync(page, projectRoot, cancellationToken);
+
+        if (!page.IsClosed && !page.Url.StartsWith("https://www.remotesource.com/jobs?", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine($"Signed in to RemoteSource; returning to {SearchUrl}");
+            await page.GotoAsync(SearchUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded, Timeout = 0 });
+            await page.WaitForTimeoutAsync(1500);
+            await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+        }
+    }
+
+    private static async Task<ILocator?> FindVisibleSignInTriggerAsync(IPage page)
+    {
+        if (page.IsClosed)
+        {
+            return null;
+        }
+
+        foreach (var role in new[] { AriaRole.Link, AriaRole.Button })
+        {
+            var visible = await GetVisibleLocatorsAsync(page.GetByRole(role, new() { NameRegex = SignInControlName }));
+            if (visible.Count > 0)
+            {
+                return visible[0];
+            }
+        }
+
+        var hrefCandidates = await GetVisibleLocatorsAsync(page.Locator("a[href*='sign-in' i], a[href*='signin' i], a[href*='login' i]"));
+        return hrefCandidates.FirstOrDefault();
+    }
+
+    private static async Task<bool> TrySubmitRemoteSourceCredentialsAsync(
+        IPage page,
+        string email,
+        string password,
+        string projectRoot,
+        CancellationToken cancellationToken)
+    {
+        if (page.IsClosed)
+        {
+            return false;
+        }
+
+        try
+        {
+            var emailField = await FindFirstVisibleAsync(
+                page,
+                "input[type='email'], input[name*='email' i], input[id*='email' i], input[autocomplete='email'], input[autocomplete='username'], input[placeholder*='email' i]");
+            if (emailField is null)
+            {
+                return false;
+            }
+
+            Console.WriteLine("Signing in to RemoteSource using credentials from .env...");
+            await emailField.FillAsync(email);
+            await page.WaitForTimeoutAsync(300);
+
+            var passwordField = await FindFirstVisibleAsync(
+                page,
+                "input[type='password'], input[name*='password' i], input[id*='password' i], input[autocomplete='current-password']");
+
+            // Support two-step login flows where password appears after clicking Continue.
+            if (passwordField is null)
+            {
+                var continueButtons = await GetVisibleLocatorsAsync(
+                    page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex(@"^\s*(?:continue|next|sign\s*in|log\s*in)\s*$", RegexOptions.IgnoreCase) }));
+                if (continueButtons.Count >= 1)
+                {
+                    await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, continueButtons[0], "RemoteSource", projectRoot, cancellationToken);
+                    for (var poll = 0; poll < 10 && passwordField is null && !page.IsClosed; poll++)
+                    {
+                        await page.WaitForTimeoutAsync(400);
+                        passwordField = await FindFirstVisibleAsync(
+                            page,
+                            "input[type='password'], input[name*='password' i], input[id*='password' i], input[autocomplete='current-password']");
+                    }
+                }
+            }
+
+            if (passwordField is null)
+            {
+                return false;
+            }
+
+            await passwordField.FillAsync(password);
+            await page.WaitForTimeoutAsync(300);
+
+            var submitButtons = await GetVisibleLocatorsAsync(
+                page.Locator("form button[type='submit'], button[type='submit']"));
+            if (submitButtons.Count == 0)
+            {
+                submitButtons = await GetVisibleLocatorsAsync(
+                    page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex(@"^\s*(?:sign\s*in|log\s*in|continue|submit)\s*$", RegexOptions.IgnoreCase) }));
+            }
+
+            if (submitButtons.Count >= 1)
+            {
+                await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, submitButtons[0], "RemoteSource", projectRoot, cancellationToken);
+            }
+            else
+            {
+                await passwordField.PressAsync("Enter");
+            }
+            return true;
+        }
+        catch (PlaywrightException ex)
+        {
+            Console.WriteLine($"Could not auto-fill RemoteSource sign-in form ({ex.Message}); waiting for manual sign-in.");
+            return false;
+        }
+    }
+
+    private static async Task<ILocator?> FindFirstVisibleAsync(IPage page, string selector)
+    {
+        var locator = page.Locator(selector);
+        var count = await locator.CountAsync();
+        for (var i = 0; i < count; i++)
+        {
+            var candidate = locator.Nth(i);
+            try
+            {
+                if (await candidate.IsVisibleAsync() && await candidate.IsEnabledAsync())
+                {
+                    return candidate;
+                }
+            }
+            catch (PlaywrightException)
+            {
+            }
+        }
+        return null;
+    }
 
     private static async Task WaitForSignInIfRedirectedAsync(IPage page, string projectRoot, CancellationToken cancellationToken)
     {
@@ -587,7 +800,7 @@ internal static class Program
                         if (el.children.length > 2) return false;
                         const t = clean(el.innerText);
                         if (!t || t.length > 48) return false;
-                        if (!/\bremote\b/i.test(t) || /\bremote[\s-]*first\b/i.test(t)) return false;
+                        if (!(/\bremote\b|\bhires\s+in\b/i.test(t)) || /\bremote[\s-]*first\b/i.test(t)) return false;
                         return true;
                     })
                     .map(el => ({
@@ -698,17 +911,19 @@ internal static class Program
                             if (style.visibility === 'hidden' || style.display === 'none' || rect.width === 0 || rect.height === 0) return false;
                             const t = clean(el.innerText);
                             if (!t || t.length > 48) return false;
-                            if (!/\bremote\b/i.test(t) || /\bremote[\s-]*first\b/i.test(t)) return false;
+                            if (/^#li[\s-]?remote$/i.test(t)) return false;
+                            if (!(/\bremote\b|\bhires\s+in\b/i.test(t)) || /\bremote[\s-]*first\b/i.test(t)) return false;
                             return true;
                         })
                         .map(el => ({
                             text: clean(el.innerText),
+                            isHiresIn: /\bhires\s+in\b/i.test(clean(el.innerText)),
                             hasSvg: !!el.querySelector('svg'),
                             isPill: /rounded-full|badge|pill|tag|border/i.test(el.className || ''),
                             top: el.getBoundingClientRect().top,
                             len: clean(el.innerText).length
                         }))
-                        .sort((a, b) => Number(b.hasSvg) - Number(a.hasSvg) || Number(b.isPill) - Number(a.isPill) || a.top - b.top || a.len - b.len);
+                        .sort((a, b) => Number(b.isHiresIn) - Number(a.isHiresIn) || Number(b.hasSvg) - Number(a.hasSvg) || Number(b.isPill) - Number(a.isPill) || a.top - b.top || a.len - b.len);
                     return candidates.length > 0 ? candidates[0].text : '';
                 }
                 """);
@@ -756,18 +971,31 @@ internal static class Program
             await page.EvaluateAsync("() => window.scrollTo(0, document.body.scrollHeight)");
             await page.WaitForTimeoutAsync(1500);
 
+            var nextPattern = new Regex(
+                @"^\s*(?:see\s+more(?:\s+jobs)?|load\s+more(?:\s+jobs)?|show\s+more(?:\s+jobs)?|view\s+more(?:\s+jobs)?|next(?:\s+page)?)\s*$",
+                RegexOptions.IgnoreCase);
             var nextControl = await GetVisibleLocatorsAsync(
-                page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex(@"^\s*(?:load more|show more|next(?:\s+page)?)\s*$", RegexOptions.IgnoreCase) }));
+                page.GetByRole(AriaRole.Button, new() { NameRegex = nextPattern }));
             if (nextControl.Count == 0)
             {
                 nextControl = await GetVisibleLocatorsAsync(
-                    page.GetByRole(AriaRole.Link, new() { NameRegex = new Regex(@"^\s*(?:next(?:\s+page)?)\s*$", RegexOptions.IgnoreCase) }));
+                    page.GetByRole(AriaRole.Link, new() { NameRegex = nextPattern }));
             }
 
-            if (nextControl.Count == 1 && await nextControl[0].IsEnabledAsync())
+            if (nextControl.Count >= 1 && await nextControl[0].IsEnabledAsync())
             {
+                var label = Regex.Replace(await nextControl[0].TextContentAsync() ?? "See More Jobs", @"\s+", " ").Trim();
+                Console.WriteLine($"Clicking '{label}' to load more RemoteSource jobs...");
                 await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, nextControl[0], "RemoteSource");
-                await page.WaitForTimeoutAsync(1500);
+                for (var poll = 0; poll < 12 && !page.IsClosed; poll++)
+                {
+                    await page.WaitForTimeoutAsync(500);
+                    var loaded = await ReadListingsAsync(page);
+                    if (loaded.Any(l => !alreadySeen.Contains(l.Key)) || loaded.Count > beforeCount)
+                    {
+                        return true;
+                    }
+                }
             }
 
             var afterListings = await ReadListingsAsync(page);
@@ -804,33 +1032,193 @@ internal static class Program
         foreach (var role in new[] { AriaRole.Button, AriaRole.Link })
         {
             var candidates = page.GetByRole(role, new() { NameRegex = ApplyButtonName });
+            foreach (var item in await GetVisibleLocatorsAsync(candidates))
+            {
+                try
+                {
+                    if (await item.IsEnabledAsync())
+                    {
+                        controls.Add(item);
+                    }
+                }
+                catch (PlaywrightException)
+                {
+                }
+            }
+        }
+
+        if (controls.Count == 0)
+        {
+            var fallbackLocator = page.Locator(
+                "a, button, [role='button'], [data-action*='apply' i], [class*='apply' i]:not(svg):not(path), [class*='btn' i]:not(svg):not(path), [class*='button' i]:not(svg):not(path), [class*='cursor-pointer' i]:not(svg):not(path)");
+            for (var i = 0; i < await fallbackLocator.CountAsync(); i++)
+            {
+                var item = fallbackLocator.Nth(i);
+                try
+                {
+                    if (!await item.IsVisibleAsync() || !await item.IsEnabledAsync())
+                    {
+                        continue;
+                    }
+                    var text = await ReadControlTextAsync(item);
+                    if (!ApplyButtonName.IsMatch(text))
+                    {
+                        continue;
+                    }
+                    controls.Add(item);
+                }
+                catch (PlaywrightException)
+                {
+                }
+            }
+        }
+
+        if (controls.Count > 1)
+        {
+            var mainContentControls = new List<ILocator>();
+            foreach (var control in controls)
+            {
+                try
+                {
+                    var inChrome = await control.EvaluateAsync<bool>("el => Boolean(el.closest('header, nav, footer'))");
+                    if (!inChrome)
+                    {
+                        mainContentControls.Add(control);
+                    }
+                }
+                catch (PlaywrightException)
+                {
+                }
+            }
+            if (mainContentControls.Count > 0)
+            {
+                return mainContentControls;
+            }
+        }
+
+        return controls;
+    }
+
+    private static async Task<string> ReadControlTextAsync(ILocator locator)
+    {
+        try
+        {
+            var text = Regex.Replace(await locator.TextContentAsync() ?? "", @"\s+", " ").Trim();
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                return text;
+            }
+            var ariaLabel = (await locator.GetAttributeAsync("aria-label") ?? "").Trim();
+            if (!string.IsNullOrWhiteSpace(ariaLabel))
+            {
+                return ariaLabel;
+            }
+            return (await locator.GetAttributeAsync("value") ?? "").Trim();
+        }
+        catch (PlaywrightException)
+        {
+            return "";
+        }
+    }
+
+    private static async Task WaitForExternalPageSettleAsync(IPage page, CancellationToken cancellationToken)
+    {
+        if (page.IsClosed)
+        {
+            return;
+        }
+
+        try
+        {
+            await page.WaitForLoadStateAsync(LoadState.DOMContentLoaded);
+        }
+        catch (PlaywrightException)
+        {
+        }
+
+        var blankDeadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(8);
+        while (!page.IsClosed &&
+               DateTimeOffset.UtcNow < blankDeadline &&
+               (string.IsNullOrWhiteSpace(page.Url) || page.Url.Equals("about:blank", StringComparison.OrdinalIgnoreCase)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await page.WaitForTimeoutAsync(250);
+        }
+
+        if (!page.IsClosed)
+        {
+            try
+            {
+                await page.WaitForLoadStateAsync(LoadState.DOMContentLoaded);
+            }
+            catch (PlaywrightException)
+            {
+            }
+            await page.WaitForTimeoutAsync(1200);
+        }
+
+        // Wait briefly for JS-rendered company career pages (e.g. Coinbase, Next.js SPAs) to hydrate their Apply button or form.
+        for (var poll = 0; poll < 10 && !page.IsClosed; poll++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await HasVisibleApplicationFormAsync(page) ||
+                (await FindVisibleApplyControlsAsync(page)).Count > 0 ||
+                await HasConfirmationAsync(page))
+            {
+                break;
+            }
+            await page.WaitForTimeoutAsync(500);
+        }
+    }
+
+    private static async Task<List<ILocator>> FindVisibleAgreementControlsAsync(IPage page)
+    {
+        var controls = new List<ILocator>();
+        foreach (var role in new[] { AriaRole.Button, AriaRole.Link })
+        {
+            var candidates = page.GetByRole(role, new() { NameRegex = AgreementButtonName });
             controls.AddRange(await GetVisibleLocatorsAsync(candidates));
         }
 
-        if (controls.Count > 0)
+        if (controls.Count == 0)
         {
-            return controls;
+            var fallback = page.Locator(
+                "button, a, [role='button'], [class*='btn' i]:not(svg):not(path), [class*='agree' i]:not(svg):not(path)");
+            for (var i = 0; i < await fallback.CountAsync(); i++)
+            {
+                var item = fallback.Nth(i);
+                try
+                {
+                    if (!await item.IsVisibleAsync() || !await item.IsEnabledAsync())
+                    {
+                        continue;
+                    }
+                    var text = await ReadControlTextAsync(item);
+                    if (AgreementButtonName.IsMatch(text))
+                    {
+                        controls.Add(item);
+                    }
+                }
+                catch (PlaywrightException)
+                {
+                }
+            }
         }
 
-        var fallbackLocator = page.Locator("a, button, [role='button'], [class*='btn' i]:not(svg):not(path), [class*='button' i]:not(svg):not(path), [class*='cursor-pointer' i]:not(svg):not(path)");
-        for (var i = 0; i < await fallbackLocator.CountAsync(); i++)
+        var filtered = new List<ILocator>();
+        foreach (var control in controls)
         {
-            var item = fallbackLocator.Nth(i);
             try
             {
-                if (!await item.IsVisibleAsync())
+                if (!await control.IsEnabledAsync())
                 {
                     continue;
                 }
-                var text = Regex.Replace(await item.TextContentAsync() ?? "", @"\s+", " ").Trim();
-                if (!ApplyButtonName.IsMatch(text))
+                var inChromeOrCookie = await control.EvaluateAsync<bool>(
+                    "el => Boolean(el.closest('header, nav, footer, [class*=\"cookie\" i], [id*=\"cookie\" i], [aria-label*=\"cookie\" i]'))");
+                if (!inChromeOrCookie)
                 {
-                    continue;
-                }
-                var inNav = await item.EvaluateAsync<bool>("el => Boolean(el.closest('header, nav'))");
-                if (!inNav)
-                {
-                    controls.Add(item);
+                    filtered.Add(control);
                 }
             }
             catch (PlaywrightException)
@@ -838,7 +1226,122 @@ internal static class Program
             }
         }
 
-        return controls;
+        return filtered;
+    }
+
+    private static async Task<bool> ScrollDownModalAndPageAsync(IPage page)
+    {
+        if (page.IsClosed)
+        {
+            return false;
+        }
+
+        try
+        {
+            return await page.EvaluateAsync<bool>(
+                """
+                () => {
+                    let scrolled = false;
+                    const scrollables = Array.from(document.querySelectorAll('div, section, main, article, [role="dialog"], [aria-modal="true"]'))
+                        .filter(el => {
+                            const style = window.getComputedStyle(el);
+                            const rect = el.getBoundingClientRect();
+                            return style.display !== 'none' &&
+                                style.visibility !== 'hidden' &&
+                                rect.height > 120 &&
+                                (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+                                el.scrollHeight > el.clientHeight + 20;
+                        });
+                    for (const el of scrollables) {
+                        const before = el.scrollTop;
+                        el.scrollTop = el.scrollHeight;
+                        if (el.scrollTop !== before) scrolled = true;
+                    }
+                    const beforeWin = window.scrollY;
+                    window.scrollTo(0, document.body.scrollHeight);
+                    if (window.scrollY !== beforeWin) scrolled = true;
+                    return scrolled;
+                }
+                """);
+        }
+        catch (PlaywrightException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<(bool Clicked, IPage Page)> TryScrollAndClickAgreementButtonAsync(
+        IPage page,
+        string projectRoot,
+        string reasonMessage,
+        CancellationToken cancellationToken)
+    {
+        var agreementControls = await FindVisibleAgreementControlsAsync(page);
+        for (var scrollAttempt = 0; agreementControls.Count == 0 && scrollAttempt < 3; scrollAttempt++)
+        {
+            var didScroll = await ScrollDownModalAndPageAsync(page);
+            if (!didScroll)
+            {
+                break;
+            }
+            Console.WriteLine("  Agreement button not visible yet; scrolled down to reveal it...");
+            await page.WaitForTimeoutAsync(500);
+            agreementControls = await FindVisibleAgreementControlsAsync(page);
+        }
+
+        if (agreementControls.Count == 0)
+        {
+            return (false, page);
+        }
+
+        await ScrollDownModalAndPageAsync(page);
+        await page.WaitForTimeoutAsync(300);
+
+        var clickedLabel = await ReadControlTextAsync(agreementControls[0]);
+        Console.WriteLine($"  {reasonMessage}; clicking agreement button '{clickedLabel}'...");
+        var pagesBefore = page.Context.Pages.ToHashSet();
+        await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, agreementControls[0], "RemoteSource", projectRoot, cancellationToken);
+        await page.WaitForTimeoutAsync(1500);
+        var openedTab = page.Context.Pages.FirstOrDefault(p => !pagesBefore.Contains(p) && !p.IsClosed);
+        if (openedTab is not null)
+        {
+            NoTimeoutPlaywright.Configure(openedTab);
+            page = openedTab;
+        }
+        await WaitForExternalPageSettleAsync(page, cancellationToken);
+        await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+        return (true, page);
+    }
+
+    private static async Task<string?> FindVisibleEmbeddedAtsIframeUrlAsync(IPage page)
+    {
+        if (page.IsClosed)
+        {
+            return null;
+        }
+
+        try
+        {
+            var srcs = await page.EvaluateAsync<string[]>(
+                """
+                () => Array.from(document.querySelectorAll('iframe[src]'))
+                    .filter(el => {
+                        const style = window.getComputedStyle(el);
+                        const rect = el.getBoundingClientRect();
+                        return style.display !== 'none' &&
+                            style.visibility !== 'hidden' &&
+                            rect.width >= 200 &&
+                            rect.height >= 200;
+                    })
+                    .map(el => el.src || '')
+                    .filter(Boolean)
+                """);
+            return srcs.FirstOrDefault(src => EmbeddedAtsIframeSrc.IsMatch(src));
+        }
+        catch (PlaywrightException)
+        {
+            return null;
+        }
     }
 
     private static async Task<ApplicationOutcome> CompleteApplicationAsync(
@@ -851,8 +1354,14 @@ internal static class Program
         string projectRoot,
         CancellationToken cancellationToken)
     {
-        var applyNavigationAttempted = false;
-        for (var step = 0; step < 10; step++)
+        await WaitForExternalPageSettleAsync(page, cancellationToken);
+
+        var applyNavigationAttempts = 0;
+        var agreementAttempts = 0;
+        var iframeRedirected = false;
+        var lastNextStepSignature = "";
+        var sameNextStepAttempts = 0;
+        for (var step = 0; step < 20; step++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (page.IsClosed)
@@ -868,24 +1377,61 @@ internal static class Program
             }
 
             var hasFormInputs = await HasVisibleApplicationFormAsync(page);
-            if (!hasFormInputs && !applyNavigationAttempted)
+            if (!hasFormInputs && applyNavigationAttempts < 3)
             {
                 var applyControls = await FindVisibleApplyControlsAsync(page);
-                if (applyControls.Count == 1)
+                if (applyControls.Count >= 1)
                 {
-                    applyNavigationAttempted = true;
-                    Console.WriteLine("  No application fields are present yet; clicking Apply to open the form...");
+                    applyNavigationAttempts++;
+                    var clickedLabel = await ReadControlTextAsync(applyControls[0]);
+                    Console.WriteLine(applyControls.Count == 1
+                        ? $"  No application form visible yet on company site; clicking '{clickedLabel}'..."
+                        : $"  No application form visible yet on company site ({applyControls.Count} Apply controls found); clicking '{clickedLabel}'...");
                     var pagesBefore = page.Context.Pages.ToHashSet();
                     await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, applyControls[0], "RemoteSource", projectRoot, cancellationToken);
-                    await page.WaitForTimeoutAsync(1200);
+                    await page.WaitForTimeoutAsync(1500);
                     var openedTab = page.Context.Pages.FirstOrDefault(p => !pagesBefore.Contains(p) && !p.IsClosed);
                     if (openedTab is not null)
                     {
                         NoTimeoutPlaywright.Configure(openedTab);
                         page = openedTab;
-                        await page.WaitForTimeoutAsync(800);
-                        await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+                        await WaitForExternalPageSettleAsync(page, cancellationToken);
+                        Console.WriteLine($"  Company Apply button opened a new tab: {page.Url}");
                     }
+                    else
+                    {
+                        await WaitForExternalPageSettleAsync(page, cancellationToken);
+                    }
+                    await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+                    continue;
+                }
+            }
+
+            if (!hasFormInputs && !iframeRedirected)
+            {
+                var embeddedAtsUrl = await FindVisibleEmbeddedAtsIframeUrlAsync(page);
+                if (!string.IsNullOrWhiteSpace(embeddedAtsUrl))
+                {
+                    iframeRedirected = true;
+                    Console.WriteLine($"  Detected embedded ATS application iframe; opening directly: {embeddedAtsUrl}");
+                    await page.GotoAsync(embeddedAtsUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
+                    await WaitForExternalPageSettleAsync(page, cancellationToken);
+                    await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+                    continue;
+                }
+            }
+
+            if (!hasFormInputs && agreementAttempts < 3)
+            {
+                var (clickedAgreement, nextPage) = await TryScrollAndClickAgreementButtonAsync(
+                    page,
+                    projectRoot,
+                    "No application fields visible yet",
+                    cancellationToken);
+                if (clickedAgreement)
+                {
+                    agreementAttempts++;
+                    page = nextPage;
                     continue;
                 }
             }
@@ -929,6 +1475,23 @@ internal static class Program
             }
             if (fillResult.UnansweredQuestions.Count > 0)
             {
+                var hasAgreementQuestion = fillResult.UnansweredQuestions.Any(q =>
+                    Regex.IsMatch(q, @"\b(?:agree|terms|conditions|privacy|consent|policy|acknowledge|disclaimer)\b", RegexOptions.IgnoreCase));
+                if (agreementAttempts < 3 && (hasAgreementQuestion || (await FindVisibleAgreementControlsAsync(page)).Count > 0))
+                {
+                    var (clickedAgreement, nextPage) = await TryScrollAndClickAgreementButtonAsync(
+                        page,
+                        projectRoot,
+                        "Terms/agreement modal detected while completing form",
+                        cancellationToken);
+                    if (clickedAgreement)
+                    {
+                        agreementAttempts++;
+                        page = nextPage;
+                        continue;
+                    }
+                }
+
                 Console.Write("\a");
                 Console.WriteLine();
                 Console.WriteLine("===============================================================");
@@ -979,18 +1542,111 @@ internal static class Program
                 return ApplicationOutcome.SubmittedUnconfirmed;
             }
 
-            var nextButtons = await GetActionButtonsAsync(page, NextButtonName);
-            if (nextButtons.Count == 1)
+            var nextButton = await FindPrimaryNextButtonAsync(page);
+            if (nextButton is not null)
             {
-                Console.WriteLine("Advancing to the next application step...");
+                var nextLabel = await ReadControlTextAsync(nextButton);
+                if (string.IsNullOrWhiteSpace(nextLabel))
+                {
+                    nextLabel = "Next";
+                }
+
+                var stepSignature = await GetApplicationStepSignatureAsync(page);
+                if (!string.IsNullOrEmpty(stepSignature) &&
+                    string.Equals(stepSignature, lastNextStepSignature, StringComparison.Ordinal))
+                {
+                    sameNextStepAttempts++;
+                    if (sameNextStepAttempts >= 2)
+                    {
+                        Console.WriteLine($"  Application stayed on the same step after clicking '{nextLabel}' (likely a validation error or missing field); leaving tab open for review.");
+                        await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(page, projectRoot, "RemoteSource", $"Step did not advance after clicking '{nextLabel}' for {listing.DisplayName}");
+                        return ApplicationOutcome.NeedsManual;
+                    }
+                }
+                else
+                {
+                    sameNextStepAttempts = 0;
+                    lastNextStepSignature = stepSignature;
+                }
+
+                Console.WriteLine($"  Clicking '{nextLabel}' to advance to the next application step...");
                 await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(
                     page,
-                    nextButtons[0],
+                    nextButton,
                     "RemoteSource",
                     projectRoot,
                     cancellationToken);
-                await page.WaitForTimeoutAsync(800);
+
+                await page.WaitForTimeoutAsync(500);
+                for (var poll = 0; poll < 10 && !page.IsClosed; poll++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (await HasConfirmationAsync(page))
+                    {
+                        return ApplicationOutcome.SubmittedConfirmed;
+                    }
+                    var updatedSignature = await GetApplicationStepSignatureAsync(page);
+                    if (!string.IsNullOrEmpty(updatedSignature) &&
+                        !string.Equals(updatedSignature, stepSignature, StringComparison.Ordinal))
+                    {
+                        await page.WaitForTimeoutAsync(350);
+                        break;
+                    }
+                    await page.WaitForTimeoutAsync(250);
+                }
                 continue;
+            }
+
+            if (fillResult.FilledCount == 0 && applyNavigationAttempts < 3)
+            {
+                var applyControls = await FindVisibleApplyControlsAsync(page);
+                if (applyControls.Count >= 1)
+                {
+                    applyNavigationAttempts++;
+                    var clickedLabel = await ReadControlTextAsync(applyControls[0]);
+                    Console.WriteLine($"  Application form not found yet; clicking secondary Apply control '{clickedLabel}'...");
+                    var pagesBefore = page.Context.Pages.ToHashSet();
+                    await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, applyControls[0], "RemoteSource", projectRoot, cancellationToken);
+                    await page.WaitForTimeoutAsync(1500);
+                    var openedTab = page.Context.Pages.FirstOrDefault(p => !pagesBefore.Contains(p) && !p.IsClosed);
+                    if (openedTab is not null)
+                    {
+                        NoTimeoutPlaywright.Configure(openedTab);
+                        page = openedTab;
+                    }
+                    await WaitForExternalPageSettleAsync(page, cancellationToken);
+                    await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+                    continue;
+                }
+            }
+
+            if (fillResult.FilledCount == 0 && !iframeRedirected)
+            {
+                var embeddedAtsUrl = await FindVisibleEmbeddedAtsIframeUrlAsync(page);
+                if (!string.IsNullOrWhiteSpace(embeddedAtsUrl))
+                {
+                    iframeRedirected = true;
+                    Console.WriteLine($"  Detected embedded ATS application iframe; opening directly: {embeddedAtsUrl}");
+                    await page.GotoAsync(embeddedAtsUrl, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
+                    await WaitForExternalPageSettleAsync(page, cancellationToken);
+                    await CookieBannerAssistant.DismissIfPresentAsync(page, maxAttempts: 3);
+                    continue;
+                }
+            }
+
+            if (fillResult.FilledCount == 0 && agreementAttempts < 3)
+            {
+                var (clickedAgreement, nextPage) = await TryScrollAndClickAgreementButtonAsync(
+                    page,
+                    projectRoot,
+                    "Application fields still not present",
+                    cancellationToken);
+                if (clickedAgreement)
+                {
+                    agreementAttempts++;
+                    page = nextPage;
+                    continue;
+                }
             }
 
             return ApplicationOutcome.NeedsManual;
@@ -1033,7 +1689,7 @@ internal static class Program
         }
 
         var fallback = await GetActionButtonsAsync(page, SubmitButtonName);
-        if (fallback.Count > 1)
+        if (fallback.Count > 0)
         {
             var inForm = new List<ILocator>();
             foreach (var button in fallback)
@@ -1041,7 +1697,7 @@ internal static class Program
                 try
                 {
                     var isInForm = await button.EvaluateAsync<bool>(
-                        "el => Boolean(el.closest('form')) && (el.getAttribute('type') || '').toLowerCase() === 'submit'");
+                        "el => Boolean(el.closest('form')) && ((el.getAttribute('type') || '').toLowerCase() === 'submit' || el.tagName === 'BUTTON')");
                     if (isInForm)
                     {
                         inForm.Add(button);
@@ -1051,25 +1707,69 @@ internal static class Program
                 {
                 }
             }
-            if (inForm.Count == 1)
+            if (inForm.Count > 0)
             {
                 return inForm;
             }
+
+            // Do not mistake an out-of-form "Apply now" job-description CTA button for a final form submission button.
+            var nonApplyFallback = new List<ILocator>();
+            foreach (var button in fallback)
+            {
+                var text = await ReadControlTextAsync(button);
+                if (!ApplyButtonName.IsMatch(text))
+                {
+                    nonApplyFallback.Add(button);
+                }
+            }
+            return nonApplyFallback;
         }
         return fallback;
     }
 
     private static async Task<bool> HasVisibleApplicationFormAsync(IPage page)
     {
-        var inputs = page.Locator("form input:not([type='hidden']):not([type='search']), form textarea, form select, [role='dialog'] input:not([type='hidden'])");
-        for (var i = 0; i < await inputs.CountAsync(); i++)
+        if (page.IsClosed)
         {
-            if (await inputs.Nth(i).IsVisibleAsync())
-            {
-                return true;
-            }
+            return false;
         }
-        return false;
+
+        try
+        {
+            return await page.EvaluateAsync<bool>(
+                """
+                () => {
+                    const excludedContainer = 'header, nav, footer, [class*="cookie" i], [id*="cookie" i], [aria-label*="cookie" i], [class*="newsletter" i], [id*="newsletter" i], [class*="subscribe" i], [class*="search" i]';
+                    const appFieldPattern = /first.?name|last.?name|full.?name|resume|cv\b|phone|linkedin|question_|screening|cover.?letter/i;
+                    const fields = Array.from(document.querySelectorAll(
+                        'form input:not([type="hidden"]):not([type="search"]):not([type="submit"]):not([type="button"]):not([type="reset"]), form textarea, form select, form [role="combobox"], [role="dialog"] input:not([type="hidden"]):not([type="search"]):not([type="submit"]):not([type="button"]):not([type="reset"]), [role="dialog"] textarea, [role="dialog"] select, [role="dialog"] [role="combobox"]'
+                    ));
+                    let visibleCount = 0;
+                    for (const el of fields) {
+                        if (el.closest(excludedContainer)) continue;
+                        const style = window.getComputedStyle(el);
+                        if (style.display === 'none' || style.visibility === 'hidden') continue;
+                        const rect = el.getBoundingClientRect();
+                        const type = (el.getAttribute('type') || '').toLowerCase();
+                        if (type === 'file') return true;
+                        if (rect.width <= 0 || rect.height <= 0) continue;
+                        visibleCount++;
+                        const hint = [
+                            el.getAttribute('id') || '',
+                            el.getAttribute('name') || '',
+                            el.getAttribute('aria-label') || '',
+                            el.getAttribute('placeholder') || ''
+                        ].join(' ');
+                        if (appFieldPattern.test(hint)) return true;
+                    }
+                    return visibleCount >= 2;
+                }
+                """);
+        }
+        catch (PlaywrightException)
+        {
+            return false;
+        }
     }
 
     private static async Task<bool> HasVisiblePasswordFieldAsync(IPage page) =>
@@ -1083,6 +1783,158 @@ internal static class Program
         }
         var body = await NoTimeoutPlaywright.SafeGetBodyTextAsync(page);
         return ConfirmationText.IsMatch(body);
+    }
+
+    private static async Task<ILocator?> FindPrimaryNextButtonAsync(IPage page)
+    {
+        var candidates = await GetActionButtonsAsync(page, NextButtonName);
+        var scored = await ScoreNextButtonCandidatesAsync(candidates);
+
+        if (scored.Count == 0)
+        {
+            var links = await GetActionLinksAsync(page, NextButtonName);
+            scored = await ScoreNextButtonCandidatesAsync(links);
+        }
+
+        if (scored.Count == 0)
+        {
+            var fallbackCandidates = new List<ILocator>();
+            var fallbackLocator = page.Locator(
+                "form button, form input[type='button'], form input[type='submit'], form a, form [role='button'], [role='dialog'] button, [role='dialog'] input[type='button'], [role='dialog'] input[type='submit'], [role='dialog'] a, [role='dialog'] [role='button']");
+            var fallbackCount = await fallbackLocator.CountAsync();
+            for (var i = 0; i < fallbackCount; i++)
+            {
+                var item = fallbackLocator.Nth(i);
+                try
+                {
+                    if (!await item.IsVisibleAsync() || !await item.IsEnabledAsync())
+                    {
+                        continue;
+                    }
+                    var text = await ReadControlTextAsync(item);
+                    if (NextButtonName.IsMatch(text))
+                    {
+                        fallbackCandidates.Add(item);
+                    }
+                }
+                catch (PlaywrightException)
+                {
+                }
+            }
+            scored = await ScoreNextButtonCandidatesAsync(fallbackCandidates);
+        }
+
+        if (scored.Count == 0)
+        {
+            return null;
+        }
+
+        return scored.OrderByDescending(item => item.Score).First().Locator;
+    }
+
+    private static async Task<List<(ILocator Locator, int Score)>> ScoreNextButtonCandidatesAsync(List<ILocator> candidates)
+    {
+        var scored = new List<(ILocator Locator, int Score)>();
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                var info = await candidate.EvaluateAsync<NextButtonCandidateInfo>(
+                    """
+                    el => {
+                        const excluded = 'header, nav, footer, [class*="cookie" i], [id*="cookie" i], [aria-label*="cookie" i]';
+                        if (el.closest(excluded)) return { usable: false, score: 0 };
+                        if (el.closest('[aria-hidden="true"], [inert]')) return { usable: false, score: 0 };
+                        const style = window.getComputedStyle(el);
+                        const rect = el.getBoundingClientRect();
+                        if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none' || Number(style.opacity) === 0) {
+                            return { usable: false, score: 0 };
+                        }
+                        if (rect.width <= 0 || rect.height <= 0) return { usable: false, score: 0 };
+
+                        let score = 10;
+                        const hash = (window.location.hash || '').replace(/^#/, '');
+                        if (hash) {
+                            const hashTarget = document.getElementById(hash);
+                            if (hashTarget && hashTarget.contains(el)) score += 100;
+                        }
+                        if (el.closest('form, fieldset, [role="dialog"]')) score += 40;
+                        const inViewport = rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth;
+                        if (inViewport) score += 20;
+                        if (el.tagName === 'BUTTON' || el.tagName === 'INPUT') score += 5;
+                        return { usable: true, score };
+                    }
+                    """);
+                if (info.Usable)
+                {
+                    scored.Add((candidate, info.Score));
+                }
+            }
+            catch (PlaywrightException)
+            {
+            }
+        }
+        return scored;
+    }
+
+    private static async Task<List<ILocator>> GetActionLinksAsync(IPage page, Regex pattern)
+    {
+        var links = await GetVisibleLocatorsAsync(page.GetByRole(AriaRole.Link, new() { NameRegex = pattern }));
+        var enabled = new List<ILocator>();
+        foreach (var link in links)
+        {
+            try
+            {
+                if (await link.IsEnabledAsync())
+                {
+                    enabled.Add(link);
+                }
+            }
+            catch (PlaywrightException)
+            {
+            }
+        }
+        return enabled;
+    }
+
+    private static async Task<string> GetApplicationStepSignatureAsync(IPage page)
+    {
+        if (page.IsClosed)
+        {
+            return "";
+        }
+
+        try
+        {
+            return await page.EvaluateAsync<string>(
+                """
+                () => {
+                    const clean = text => (text || '').replace(/\s+/g, ' ').trim();
+                    const hash = window.location.hash || '';
+                    const url = window.location.origin + window.location.pathname + window.location.search + hash;
+                    const fields = Array.from(document.querySelectorAll('form input:not([type="hidden"]), form textarea, form select, form [role="combobox"], [role="dialog"] input:not([type="hidden"]), [role="dialog"] textarea, [role="dialog"] select'))
+                        .filter(el => {
+                            const s = window.getComputedStyle(el);
+                            const r = el.getBoundingClientRect();
+                            if (s.display === 'none' || s.visibility === 'hidden') return false;
+                            if (el.type === 'file') {
+                                const container = el.closest('fieldset, section, form');
+                                if (!container) return false;
+                                const cr = container.getBoundingClientRect();
+                                return cr.width > 0 && cr.height > 0;
+                            }
+                            return r.width > 0 && r.height > 0;
+                        })
+                        .slice(0, 12)
+                        .map(el => `${el.tagName}:${el.type || ''}:${el.id || el.name || el.getAttribute('aria-label') || ''}`);
+                    return `${url}|${fields.join(',')}`;
+                }
+                """);
+        }
+        catch (PlaywrightException)
+        {
+            return page.Url;
+        }
     }
 
     private static async Task<List<ILocator>> GetActionButtonsAsync(IPage page, Regex pattern)
@@ -1184,6 +2036,15 @@ internal static class Program
     private sealed record JobListing(string Key, string Url, string Title, string Company, string RemoteLabel, bool AlreadyApplied, string CardText = "")
     {
         public string DisplayName => string.IsNullOrWhiteSpace(Company) ? Title : $"{Title} ({Company})";
+    }
+
+    private sealed class NextButtonCandidateInfo
+    {
+        [JsonPropertyName("usable")]
+        public bool Usable { get; set; }
+
+        [JsonPropertyName("score")]
+        public int Score { get; set; }
     }
 
     private sealed class ListingProbe

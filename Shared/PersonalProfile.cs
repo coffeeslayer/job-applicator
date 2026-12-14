@@ -304,11 +304,34 @@ public sealed record PersonalProfile(
         {
             return exact;
         }
+        // Match terms/notices/acknowledgement checkboxes & Yes/No prompts BEFORE contact-field checks
+        // so long legal disclosures that mention "email address", "phone", "state", etc. always answer Yes.
+        if (Regex.IsMatch(
+                normalized,
+                @"\b(?:i\s+(?:hereby\s+)?acknowledge\s+that\s+i\s+have\s+read|i\s+(?:hereby\s+)?(?:acknowledge|agree|certify|confirm)\s+(?:and\s+(?:agree|understand)\s+)?(?:to\s+)?(?:the\s+)?(?:above|these|this)|by\s+checking\s+(?:the\s+|this\s+)?box|checking\s+the\s+checkbox\s+above\s+is\s+equivalent\s+to\s+a\s+handwritten\s+signature|terms\s+and\s+conditions|terms\s+of\s+use|privacy\s+policy\s+and\s+terms|applicant\s+(?:notices|acknowledgements?)|electronic\s+acknowledgements?|please\s+review\s+and\s+acknowledge|read\s+and\s+understood\s+the\s+above)\b",
+                RegexOptions.IgnoreCase) &&
+            !Regex.IsMatch(normalized, @"^\s*(?:electronic\s+)?signature\s*$", RegexOptions.IgnoreCase) &&
+            !normalized.StartsWith("what is your", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.StartsWith("enter your", StringComparison.OrdinalIgnoreCase))
+        {
+            return PrivacyConsent ?? ApplicationCertification ?? "Yes";
+        }
         if (normalized.Equals("email", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("email address", StringComparison.OrdinalIgnoreCase) ||
             normalized.StartsWith("what is your email", StringComparison.OrdinalIgnoreCase))
         {
             return Email;
+        }
+        if (normalized.Contains("country phone code", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("phone country code", StringComparison.OrdinalIgnoreCase))
+        {
+            return AdditionalEntries?.GetValueOrDefault("country phone code") ?? "United States of America (+1)";
+        }
+        if (normalized.Contains("phone device type", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("phone type", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("device type", StringComparison.OrdinalIgnoreCase))
+        {
+            return AdditionalEntries?.GetValueOrDefault("phone device type") ?? "Home";
         }
         if ((normalized.Equals("phone", StringComparison.OrdinalIgnoreCase) ||
              normalized.Contains("phone number", StringComparison.OrdinalIgnoreCase) ||
@@ -372,7 +395,9 @@ public sealed record PersonalProfile(
             !normalized.Contains("work permit", StringComparison.OrdinalIgnoreCase) &&
             !normalized.Contains("sponsor", StringComparison.OrdinalIgnoreCase) &&
             !ContainsWord(normalized, "visa") &&
-            !normalized.Contains("citizen", StringComparison.OrdinalIgnoreCase))
+            !normalized.Contains("citizen", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("live in the country", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("reside in the country", StringComparison.OrdinalIgnoreCase))
         {
             return Country;
         }
@@ -420,29 +445,114 @@ public sealed record PersonalProfile(
         {
             return ProfessionalCertifications;
         }
-        if (normalized.Contains("github", StringComparison.OrdinalIgnoreCase) ||
-            ((normalized.Equals("portfolio", StringComparison.OrdinalIgnoreCase) ||
-              normalized.Contains("portfolio url", StringComparison.OrdinalIgnoreCase) ||
-              normalized.Contains("portfolio link", StringComparison.OrdinalIgnoreCase) ||
-              normalized.Contains("portfolio website", StringComparison.OrdinalIgnoreCase) ||
-              normalized.Contains("online portfolio", StringComparison.OrdinalIgnoreCase) ||
-              normalized.Contains("personal portfolio", StringComparison.OrdinalIgnoreCase)) &&
-             !normalized.Contains("customer", StringComparison.OrdinalIgnoreCase) &&
-             !normalized.Contains("client", StringComparison.OrdinalIgnoreCase)))
+        if (normalized.Contains("github", StringComparison.OrdinalIgnoreCase))
         {
             return AdditionalEntries?.GetValueOrDefault("github");
         }
-        if (normalized.Equals("website", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("personal website", StringComparison.OrdinalIgnoreCase))
+        if ((ContainsWord(normalized, "website") ||
+             normalized.Contains("web site", StringComparison.OrdinalIgnoreCase) ||
+             ContainsWord(normalized, "homepage") ||
+             normalized.Contains("home page", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("personal site", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("personal url", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("personal link", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("other url", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("other link", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("blog url", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Equals("blog", StringComparison.OrdinalIgnoreCase)) &&
+            !normalized.Contains("linkedin", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("hear about", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("learn about", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("find out about", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("how did you", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("company website", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("our website", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("visited", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("privacy", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("terms", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("policy", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("agree", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("consent", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("cookie", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("customer", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("client", StringComparison.OrdinalIgnoreCase))
         {
-            return AdditionalEntries?.GetValueOrDefault("personal website");
+            return AdditionalEntries?.GetValueOrDefault("website") ??
+                   AdditionalEntries?.GetValueOrDefault("personal website") ??
+                   "https://firmqr.com";
         }
-        if (normalized.Contains("notice period", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("start date", StringComparison.OrdinalIgnoreCase) ||
+        if ((normalized.Equals("portfolio", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("portfolio url", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("portfolio link", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("online portfolio", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("personal portfolio", StringComparison.OrdinalIgnoreCase)) &&
+            !normalized.Contains("customer", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.Contains("client", StringComparison.OrdinalIgnoreCase))
+        {
+            return AdditionalEntries?.GetValueOrDefault("github");
+        }
+        if (normalized.Contains("start date year", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("start year", StringComparison.OrdinalIgnoreCase))
+        {
+            var isEducation = normalized.Contains("education", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("school", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("college", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("university", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("degree", StringComparison.OrdinalIgnoreCase);
+            return isEducation
+                ? AdditionalEntries?.GetValueOrDefault("education start year") ?? "2004"
+                : AdditionalEntries?.GetValueOrDefault("start date year") ?? "2024";
+        }
+        if (normalized.Contains("end date year", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("end year", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("graduation year", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("year graduated", StringComparison.OrdinalIgnoreCase))
+        {
+            var isEducation = normalized.Contains("graduation", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("graduated", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("education", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("school", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("college", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("university", StringComparison.OrdinalIgnoreCase) ||
+                              normalized.Contains("degree", StringComparison.OrdinalIgnoreCase);
+            return isEducation
+                ? AdditionalEntries?.GetValueOrDefault("graduation year") ?? "2006"
+                : AdditionalEntries?.GetValueOrDefault("end date year") ?? "2026";
+        }
+        if (Regex.IsMatch(normalized, @"^\s*(?:your\s+)?initials\d*\s*$", RegexOptions.IgnoreCase) ||
+            (ContainsWord(normalized, "initials") && !normalized.Contains("middle", StringComparison.OrdinalIgnoreCase)))
+        {
+            var first = !string.IsNullOrWhiteSpace(LegalFirstName) ? LegalFirstName.Trim()[0].ToString() : "J";
+            var last = !string.IsNullOrWhiteSpace(LegalLastName) ? LegalLastName.Trim()[0].ToString() : "S";
+            return (first + last).ToUpperInvariant();
+        }
+        if (normalized.Contains("date available", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("available to start", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("available date", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("when can you start", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("earliest start", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("date available", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("available date", StringComparison.OrdinalIgnoreCase) ||
+            (normalized.Contains("start date", StringComparison.OrdinalIgnoreCase) &&
+             !normalized.Contains("education", StringComparison.OrdinalIgnoreCase) &&
+             !normalized.Contains("employment", StringComparison.OrdinalIgnoreCase) &&
+             !normalized.Contains("previous", StringComparison.OrdinalIgnoreCase) &&
+             !normalized.Contains("work", StringComparison.OrdinalIgnoreCase)))
+        {
+            var twoWeeks = DateTime.Today.AddDays(14);
+            if (ContainsWord(normalized, "month"))
+            {
+                return twoWeeks.ToString("MMMM", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            if (ContainsWord(normalized, "day"))
+            {
+                return twoWeeks.Day.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            if (ContainsWord(normalized, "year"))
+            {
+                return twoWeeks.Year.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            return twoWeeks.ToString("MM/dd/yyyy", System.Globalization.CultureInfo.InvariantCulture);
+        }
+        if (normalized.Contains("notice period", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("availability", StringComparison.OrdinalIgnoreCase))
         {
             return AdditionalEntries?.GetValueOrDefault("notice period") ?? "2 weeks";
@@ -648,7 +758,10 @@ public sealed record PersonalProfile(
         {
             return ResidesInUnitedStates ?? "Yes";
         }
-        if (normalized.Contains("consent to process", StringComparison.OrdinalIgnoreCase))
+        if (normalized.Contains("consent to process", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("terms and conditions", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("terms of use", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("acknowledge that i have read and understood", StringComparison.OrdinalIgnoreCase))
         {
             return PrivacyConsent ?? "Yes";
         }
@@ -701,7 +814,7 @@ public sealed record PersonalProfile(
         if (normalized.Contains("veteran", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("military service", StringComparison.OrdinalIgnoreCase))
         {
-            return VeteranStatus ?? "I don't wish to answer";
+            return VeteranStatus ?? "I am not a veteran";
         }
         if (normalized.Contains("served in the u s armed forces", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("employed by any u s federal", StringComparison.OrdinalIgnoreCase) ||
@@ -814,7 +927,7 @@ public sealed record PersonalProfile(
              normalized.Contains("latino", StringComparison.OrdinalIgnoreCase)) &&
             !normalized.Contains("race", StringComparison.OrdinalIgnoreCase))
         {
-            return HispanicOrLatino ?? "I don't wish to answer";
+            return HispanicOrLatino ?? "No";
         }
         if ((normalized.Contains("certify", StringComparison.OrdinalIgnoreCase) &&
              (normalized.Contains("answers", StringComparison.OrdinalIgnoreCase) ||
@@ -871,7 +984,7 @@ public sealed record PersonalProfile(
         if (normalized.Contains("veteran", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("military service", StringComparison.OrdinalIgnoreCase))
         {
-            return VeteranStatus ?? "I don't wish to answer";
+            return VeteranStatus ?? "I am not a veteran";
         }
         if (normalized.Contains("active member", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("active duty", StringComparison.OrdinalIgnoreCase))
@@ -881,7 +994,7 @@ public sealed record PersonalProfile(
         if (ContainsWord(normalized, "race") ||
             normalized.Contains("ethnicity", StringComparison.OrdinalIgnoreCase))
         {
-            return Race ?? "I don't wish to answer";
+            return Race ?? "White";
         }
         if (normalized.Contains("gender", StringComparison.OrdinalIgnoreCase) ||
             ContainsWord(normalized, "sex"))

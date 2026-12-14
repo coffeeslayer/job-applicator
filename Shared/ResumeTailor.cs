@@ -130,7 +130,11 @@ public static class RepositoryDotEnv
         "RESUME_TAILOR_LOCAL_MODEL_URL",
         "RESUME_TAILOR_LOCAL_MODEL",
         "LINKEDIN_JOB_SEARCH_LOCAL_MODEL_URL",
-        "LINKEDIN_JOB_SEARCH_LOCAL_MODEL"
+        "LINKEDIN_JOB_SEARCH_LOCAL_MODEL",
+        "SERPER_API_KEY",
+        "WORKDAY_EMAIL",
+        "SCOUT_INTERVAL_MINUTES",
+        "RESUME_BRIDGE_PORT"
     };
 
     public static void Load(string repositoryRoot)
@@ -329,7 +333,197 @@ public static class ExperienceBankParser
         }
         return companies;
     }
+
+    public static List<TailoredExperienceRole> ParseExperienceRoles(string? markdown)
+    {
+        var roles = new List<TailoredExperienceRole>();
+        if (string.IsNullOrWhiteSpace(markdown))
+        {
+            return roles;
+        }
+
+        var expSectionMatch = Regex.Match(
+            markdown,
+            @"(?is)^##\s+\*{0,2}(?:PROFESSIONAL\s+)?EXPERIENCE\*{0,2}\s*$(?<body>[\s\S]*?)(?=^##\s+|\z)",
+            RegexOptions.Multiline);
+        var section = expSectionMatch.Success ? expSectionMatch.Groups["body"].Value : markdown;
+
+        var headerMatches = Regex.Matches(section, @"(?m)^###\s+(.+?)\s*$");
+        for (var i = 0; i < headerMatches.Count; i++)
+        {
+            var headerText = headerMatches[i].Groups[1].Value.Replace("**", "").Replace("*", "").Trim();
+            var blockStart = headerMatches[i].Index + headerMatches[i].Length;
+            var blockEnd = i + 1 < headerMatches.Count ? headerMatches[i + 1].Index : section.Length;
+            var block = section[blockStart..blockEnd];
+
+            // Header format: "Company, City, ST — Title" or "Company — Title"
+            var split = Regex.Split(headerText, @"\s+[—–-]\s+", RegexOptions.None, TimeSpan.FromSeconds(1));
+            var companyAndLocation = split.Length > 0 ? split[0].Trim() : headerText;
+            var title = split.Length > 1 ? string.Join(" - ", split.Skip(1)).Trim() : "";
+
+            var company = companyAndLocation;
+            var location = "";
+            var commaIndex = companyAndLocation.IndexOf(',');
+            if (commaIndex > 0)
+            {
+                company = companyAndLocation[..commaIndex].Trim();
+                location = companyAndLocation[(commaIndex + 1)..].Trim();
+            }
+
+            var dates = "";
+            var bullets = new List<TailoredExperienceBullet>();
+            foreach (var rawLine in block.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(dates) && !line.StartsWith('-') && !line.StartsWith('•'))
+                {
+                    var candidateDate = line.Trim('*').Trim();
+                    if (TryParseExperienceDateRange(candidateDate, out _))
+                    {
+                        dates = candidateDate;
+                        continue;
+                    }
+                }
+
+                if (line.StartsWith('-') || line.StartsWith('•'))
+                {
+                    var bulletBody = line.TrimStart('-', '•').Trim();
+                    var boldLead = Regex.Match(bulletBody, @"^\*\*(?<lead>[^*]+?)\*\*:?\s*(?<rest>.*)$");
+                    if (boldLead.Success)
+                    {
+                        bullets.Add(new TailoredExperienceBullet(
+                            boldLead.Groups["lead"].Value.Trim().TrimEnd(':'),
+                            boldLead.Groups["rest"].Value.Replace("**", "").Trim()));
+                    }
+                    else
+                    {
+                        bullets.Add(new TailoredExperienceBullet(null, bulletBody.Replace("**", "").Trim()));
+                    }
+                }
+                else if (bullets.Count == 0 && !string.IsNullOrWhiteSpace(dates))
+                {
+                    bullets.Add(new TailoredExperienceBullet(null, line.Replace("**", "").Trim()));
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(company))
+            {
+                roles.Add(new TailoredExperienceRole(company, location, title, dates, bullets));
+            }
+        }
+
+        return roles;
+    }
+
+    public static bool TryParseExperienceDateRange(string? datesText, out ParsedExperienceDateRange range)
+    {
+        range = default;
+        if (string.IsNullOrWhiteSpace(datesText))
+        {
+            return false;
+        }
+
+        var cleaned = Regex.Replace(datesText.Replace("*", ""), @"\s+", " ").Trim();
+        var parts = Regex.Split(cleaned, @"\s*(?:[–—-]|\bto\b)\s*", RegexOptions.IgnoreCase);
+        if (parts.Length < 2)
+        {
+            return false;
+        }
+
+        if (!TryParseMonthYear(parts[0], defaultMonth: 1, out var startMonth, out var startYear))
+        {
+            return false;
+        }
+
+        var endPart = parts[^1].Trim();
+        if (Regex.IsMatch(endPart, @"^(?:present|current|now|ongoing)$", RegexOptions.IgnoreCase))
+        {
+            range = new ParsedExperienceDateRange(startMonth, startYear, null, null, IsCurrent: true);
+            return true;
+        }
+
+        if (!TryParseMonthYear(endPart, defaultMonth: 12, out var endMonth, out var endYear))
+        {
+            return false;
+        }
+
+        range = new ParsedExperienceDateRange(startMonth, startYear, endMonth, endYear, IsCurrent: false);
+        return true;
+    }
+
+    private static bool TryParseMonthYear(string text, int defaultMonth, out int month, out int year)
+    {
+        month = defaultMonth;
+        year = 0;
+        var trimmed = (text ?? "").Trim();
+
+        // Numeric MM/YYYY or MM-YYYY
+        var numeric = Regex.Match(trimmed, @"^(?<m>\d{1,2})\s*[/\-]\s*(?<y>(?:19|20)\d{2})$");
+        if (numeric.Success &&
+            int.TryParse(numeric.Groups["m"].Value, out var nm) && nm is >= 1 and <= 12 &&
+            int.TryParse(numeric.Groups["y"].Value, out var ny))
+        {
+            month = nm;
+            year = ny;
+            return true;
+        }
+
+        // Month name + YYYY (e.g. "October 2017", "Oct 2017", "June 2024")
+        var named = Regex.Match(trimmed, @"^(?<m>[A-Za-z]+)\.?\s+(?<y>(?:19|20)\d{2})$");
+        if (named.Success &&
+            TryParseMonthName(named.Groups["m"].Value, out var parsedMonth) &&
+            int.TryParse(named.Groups["y"].Value, out var parsedYear))
+        {
+            month = parsedMonth;
+            year = parsedYear;
+            return true;
+        }
+
+        // Year only (e.g. "2017")
+        var yearOnly = Regex.Match(trimmed, @"^(?<y>(?:19|20)\d{2})$");
+        if (yearOnly.Success && int.TryParse(yearOnly.Groups["y"].Value, out var yOnly))
+        {
+            month = defaultMonth;
+            year = yOnly;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryParseMonthName(string token, out int month)
+    {
+        month = (token ?? "").Trim().TrimEnd('.').ToLowerInvariant() switch
+        {
+            "jan" or "january" => 1,
+            "feb" or "february" => 2,
+            "mar" or "march" => 3,
+            "apr" or "april" => 4,
+            "may" => 5,
+            "jun" or "june" => 6,
+            "jul" or "july" => 7,
+            "aug" or "august" => 8,
+            "sep" or "sept" or "september" => 9,
+            "oct" or "october" => 10,
+            "nov" or "november" => 11,
+            "dec" or "december" => 12,
+            _ => 0
+        };
+        return month > 0;
+    }
 }
+
+public readonly record struct ParsedExperienceDateRange(
+    int StartMonth,
+    int StartYear,
+    int? EndMonth,
+    int? EndYear,
+    bool IsCurrent);
 
 public static class ResumeTailorValidator
 {

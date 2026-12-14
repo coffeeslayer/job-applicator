@@ -259,7 +259,7 @@ public sealed class LocalModelAnswerClient : IDisposable
 public static class ExternalApplicationFormAssistant
 {
     private const string FieldSelector =
-        "input:not([type='hidden']):not([type='submit']):not([type='button']):not([type='file']):not([type='password']):not([type='checkbox']):not([type='radio']), textarea, select";
+        "input:not([type='hidden']):not([type='submit']):not([type='button']):not([type='file']):not([type='password']):not([type='checkbox']):not([type='radio']), textarea, select, a[role='combobox'], button[role='combobox'], div[role='combobox'], button[aria-haspopup='listbox']";
 
     public static async Task<ExternalDraftResult> DraftBlankFieldsAsync(
         IPage page,
@@ -272,8 +272,23 @@ public static class ExternalApplicationFormAssistant
         string? resumeFilePathOverride = null)
     {
         var formTitle = await page.TitleAsync();
-        ILocator formRoot = page.Locator("body");
-        var dialogs = page.GetByRole(AriaRole.Dialog);
+        ILocator searchScope = page.Locator("body");
+        var icimsIframe = page.Locator("#icims_content_iframe, iframe[name='icims_content_iframe']");
+        if (await icimsIframe.CountAsync() > 0 && await icimsIframe.First.IsVisibleAsync())
+        {
+            var outerContent = icimsIframe.First.ContentFrame;
+            var nestedFormIframe = outerContent.Locator("#icims_formFrame, iframe[name='icims_formFrame'], iframe[title='iCIMS Form']");
+            if (await nestedFormIframe.CountAsync() > 0 && await nestedFormIframe.First.IsVisibleAsync())
+            {
+                searchScope = nestedFormIframe.First.ContentFrame.Locator("body");
+            }
+            else
+            {
+                searchScope = outerContent.Locator("body");
+            }
+        }
+        ILocator formRoot = searchScope;
+        var dialogs = searchScope.GetByRole(AriaRole.Dialog);
         var foundDialog = false;
         for (var index = 0; index < await dialogs.CountAsync(); index++)
         {
@@ -286,7 +301,21 @@ public static class ExternalApplicationFormAssistant
         }
         if (!foundDialog)
         {
-            var forms = page.Locator("form");
+            var screeningForms = searchScope.Locator("form:has([id^='screening-']), form:has([name*='question_'])");
+            for (var index = 0; index < await screeningForms.CountAsync(); index++)
+            {
+                var screeningForm = screeningForms.Nth(index);
+                if (await screeningForm.IsVisibleAsync())
+                {
+                    formRoot = screeningForm;
+                    foundDialog = true;
+                    break;
+                }
+            }
+        }
+        if (!foundDialog)
+        {
+            var forms = searchScope.Locator("form");
             for (var index = 0; index < await forms.CountAsync(); index++)
             {
                 var form = forms.Nth(index);
@@ -294,7 +323,7 @@ public static class ExternalApplicationFormAssistant
                 {
                     continue;
                 }
-                var formInputCount = await form.Locator("input:not([type='hidden']):not([type='search']), textarea, select").CountAsync();
+                var formInputCount = await form.Locator("input:not([type='hidden']):not([type='search']), textarea, select, [role='combobox'], button[aria-haspopup='listbox']").CountAsync();
                 if (formInputCount >= 2)
                 {
                     formRoot = form;
@@ -336,7 +365,7 @@ public static class ExternalApplicationFormAssistant
         {
             cancellationToken.ThrowIfCancellationRequested();
             var choice = choiceFields.Nth(index);
-            if (await choice.IsDisabledAsync())
+            if (await choice.IsDisabledAsync() || await IsInsidePopupListboxAsync(choice))
             {
                 continue;
             }
@@ -492,6 +521,16 @@ public static class ExternalApplicationFormAssistant
                     continue;
                 }
 
+                var answeredAttr = await choice.GetAttributeAsync("data-codex-answered");
+                var choiceName = (await choice.GetAttributeAsync("name") ?? "").Trim();
+                var autoId = (await choice.GetAttributeAsync("data-automation-id") ?? "").Trim();
+                if (!string.IsNullOrWhiteSpace(answeredAttr) ||
+                    string.Equals(choiceName, "currentlyWorkHere", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(autoId, "currentlyWorkHere", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 var (question, optionLabel, isMultiCheckboxGroup) = await GetCheckboxContextAsync(choice);
                 var isRequired = await IsFieldRequiredAsync(choice, question);
                 var explicitAnswer = personalProfile?.AnswerForQuestion(question);
@@ -513,7 +552,25 @@ public static class ExternalApplicationFormAssistant
                     }
                     else if (string.IsNullOrWhiteSpace(explicitAnswer) && isRequired)
                     {
-                        unansweredQuestions.Add(question);
+                        var promptLabel = !string.IsNullOrWhiteSpace(optionLabel) &&
+                                          !question.Contains(optionLabel, StringComparison.OrdinalIgnoreCase)
+                            ? $"{question} — {optionLabel}"
+                            : question;
+                        var checkboxResolved = await TryPromptAndApplyCheckboxAsync(
+                            formRoot,
+                            choice,
+                            promptLabel,
+                            personalProfile,
+                            promptedQuestions,
+                            ringBell);
+                        if (checkboxResolved == true)
+                        {
+                            draftedCount++;
+                        }
+                        else if (checkboxResolved is null)
+                        {
+                            unansweredQuestions.Add(promptLabel);
+                        }
                     }
                 }
                 else if (string.Equals(explicitAnswer, "Yes", StringComparison.OrdinalIgnoreCase) ||
@@ -594,6 +651,11 @@ public static class ExternalApplicationFormAssistant
 
             var type = (await field.GetAttributeAsync("type") ?? "").ToLowerInvariant();
             var tag = await field.EvaluateAsync<string>("element => element.tagName.toLowerCase()");
+            if (tag == "select" && await IsShadowedByIcimsDropdownAsync(field))
+            {
+                continue;
+            }
+            var isCombobox = await IsComboboxFieldAsync(field);
             if (tag == "textarea")
             {
                 type = "textarea";
@@ -602,27 +664,35 @@ public static class ExternalApplicationFormAssistant
             {
                 type = "select";
             }
+            else if (isCombobox)
+            {
+                type = "combobox";
+            }
             else if (tag == "input" && type.Length == 0)
             {
                 type = "text";
             }
-            var currentValue = await field.InputValueAsync();
-            if (string.Equals(await field.GetAttributeAsync("role"), "combobox", StringComparison.OrdinalIgnoreCase))
+            var currentValue = await ReadFieldCurrentValueAsync(field, tag);
+            if (isCombobox)
             {
                 var selectedValue = await field.EvaluateAsync<string>(
                     "element => element.closest('.select__control, [class*=\"control\"]')?.querySelector('[class*=\"single-value\"], [class*=\"singleValue\"], [class*=\"multi-value\"], [class*=\"multiValue\"]')?.innerText || " +
                     "element.parentElement?.parentElement?.querySelector('[class*=\"single-value\"], [class*=\"singleValue\"]')?.innerText || ''");
-                if (!string.IsNullOrWhiteSpace(selectedValue))
+                if (!string.IsNullOrWhiteSpace(selectedValue) && !IsPlaceholderOptionText(selectedValue))
                 {
                     continue;
                 }
             }
 
+            if (await field.EvaluateAsync<bool>("el => Boolean(el.closest('header, nav, footer, [role=\"search\"]'))"))
+            {
+                continue;
+            }
+
             var question = await GetFieldQuestionAsync(field);
-            if (string.Equals(
-                    AnswerMatcher.Normalize(question),
-                    "search for a job title",
-                    StringComparison.OrdinalIgnoreCase))
+            var normalizedQuestion = AnswerMatcher.Normalize(question);
+            if (string.Equals(normalizedQuestion, "search for a job title", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(normalizedQuestion, "search for job title or keyword", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -822,6 +892,85 @@ public static class ExternalApplicationFormAssistant
 
     private sealed class UserInputTimedOutException : Exception;
 
+    private static async Task<string> ReadFieldCurrentValueAsync(ILocator field, string tag)
+    {
+        try
+        {
+            if (tag == "select")
+            {
+                var selectedInfo = await field.EvaluateAsync<string>(
+                    """
+                    el => {
+                        if (el.multiple) {
+                            const chosen = Array.from(el.selectedOptions || []).map(o => (o.text || '').trim()).filter(Boolean);
+                            return chosen.join(', ');
+                        }
+                        const opt = el.selectedIndex >= 0 ? el.options[el.selectedIndex] : null;
+                        if (!opt) return '';
+                        const val = (opt.value || '').trim();
+                        if (!val || val === '-1' || val === '-999') return '';
+                        return (opt.text || '').replace(/\s+/g, ' ').trim();
+                    }
+                    """);
+                return IsPlaceholderOptionText(selectedInfo) ? "" : selectedInfo;
+            }
+
+            if (tag is "input" or "textarea")
+            {
+                var inputVal = await field.InputValueAsync();
+                if (!string.IsNullOrWhiteSpace(inputVal))
+                {
+                    return inputVal;
+                }
+
+                // Workday multi-select/prompt inputs (e.g., Country Phone Code, How Did You Hear About Us?)
+                // keep input.value empty while rendering the selected value as a pill inside multiSelectContainer.
+                if (tag == "input")
+                {
+                    var pillText = await field.EvaluateAsync<string>(
+                        """
+                        el => {
+                            const container = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="Prompt" i]');
+                            if (!container) return '';
+                            const pill = container.querySelector('[data-automation-id="selectedItem"], [data-automation-id="pill"]');
+                            return (pill?.innerText || '').replace(/\s+/g, ' ').trim();
+                        }
+                        """);
+                    if (!string.IsNullOrWhiteSpace(pillText) && !IsPlaceholderOptionText(pillText))
+                    {
+                        return pillText;
+                    }
+                }
+                return "";
+            }
+
+            var text = Regex.Replace(await field.InnerTextAsync(), @"\s+", " ").Trim();
+            return IsPlaceholderOptionText(text) ? "" : text;
+        }
+        catch (PlaywrightException)
+        {
+            return "";
+        }
+    }
+
+    private static async Task TryMarkAnsweredAsync(ILocator field, string value)
+    {
+        try
+        {
+            if (await field.CountAsync() == 0)
+            {
+                return;
+            }
+            await field.EvaluateAsync(
+                "(element, v) => { element.setAttribute('data-codex-answered', v); return true; }",
+                value,
+                new LocatorEvaluateOptions { Timeout = 1500 });
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+        }
+    }
+
     private static bool HasHumanVerificationChoices(IReadOnlyList<string> choices) =>
         choices.Any(c => Regex.IsMatch(
             c ?? "",
@@ -831,7 +980,7 @@ public static class ExternalApplicationFormAssistant
     private static bool ShouldPromptInteractively(string? question) =>
         !Console.IsInputRedirected &&
         !string.IsNullOrWhiteSpace(question) &&
-        PersonalProfile.ShouldSaveAnswerToPersonalMarkdown(question, "Yes");
+        !Regex.IsMatch(question, @"\b(?:captcha|human\s+verification|verify\s+you\s+are\s+human|i\s+am\s+not\s+a\s+robot|prove\s+you\s+are\s+human|one[\s-]?time\s+(?:passcode|code)|verification\s+code|security\s+code)\b", RegexOptions.IgnoreCase);
 
     private static string? PromptUserForAnswer(
         string question,
@@ -1039,7 +1188,7 @@ public static class ExternalApplicationFormAssistant
         }
 
         await NoTimeoutPlaywright.SafeScrollIntoViewAsync(field);
-        var isCombobox = string.Equals(await field.GetAttributeAsync("role"), "combobox", StringComparison.OrdinalIgnoreCase);
+        var isCombobox = await IsComboboxFieldAsync(field);
 
         if (type == "select")
         {
@@ -1060,9 +1209,7 @@ public static class ExternalApplicationFormAssistant
                 if (matchingOption is not null)
                 {
                     await field.SelectOptionAsync(matchingOption.Value.Value);
-                    await field.EvaluateAsync(
-                        "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
-                        userAnswer);
+                    await TryMarkAnsweredAsync(field, userAnswer);
                     Console.WriteLine($"  Selected '{userAnswer}' for '{question}'.");
                     await SaveInteractiveAnswerAsync(personalProfile, question, userAnswer);
                     return true;
@@ -1080,9 +1227,8 @@ public static class ExternalApplicationFormAssistant
                 var clickTarget = await controlContainer.CountAsync() > 0 ? controlContainer.First : field;
                 await NoTimeoutPlaywright.SafeScrollIntoViewAsync(clickTarget);
                 await clickTarget.ClickAsync();
-                await page.WaitForTimeoutAsync(250);
 
-                var options = page.Locator("[role='option'], .select__option, div[class*='-option']");
+                var options = await WaitForActiveComboboxOptionsAsync(page, field);
                 var visibleChoices = new List<string>();
                 for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
                 {
@@ -1117,8 +1263,12 @@ public static class ExternalApplicationFormAssistant
 
                     if (visibleChoices.Count == 0)
                     {
-                        await field.FillAsync(userAnswer);
-                        await page.WaitForTimeoutAsync(500);
+                        var comboTag = await field.EvaluateAsync<string>("el => el.tagName.toLowerCase()");
+                        if (comboTag == "input")
+                        {
+                            await field.FillAsync(userAnswer);
+                            await page.WaitForTimeoutAsync(500);
+                        }
                     }
                     else
                     {
@@ -1163,9 +1313,7 @@ public static class ExternalApplicationFormAssistant
                     if (matchedOption is not null)
                     {
                         await matchedOption.ClickAsync();
-                        await field.EvaluateAsync(
-                            "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
-                            matchedLabel ?? userAnswer);
+                        await TryMarkAnsweredAsync(field, matchedLabel ?? userAnswer);
                         Console.WriteLine($"  Selected '{matchedLabel ?? userAnswer}' for '{question}'.");
                         await SaveInteractiveAnswerAsync(personalProfile, question, matchedLabel ?? userAnswer);
                         return true;
@@ -1210,9 +1358,7 @@ public static class ExternalApplicationFormAssistant
                     return false;
                 }
                 await field.FillAsync(valueToFill);
-                await field.EvaluateAsync(
-                    "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
-                    valueToFill);
+                await TryMarkAnsweredAsync(field, valueToFill);
                 Console.WriteLine($"  Filled '{question}'.");
                 await SaveInteractiveAnswerAsync(personalProfile, question, userAnswer);
                 return true;
@@ -1240,7 +1386,7 @@ public static class ExternalApplicationFormAssistant
         {
             cancellationToken.ThrowIfCancellationRequested();
             var radio = radios.Nth(index);
-            if (await radio.IsDisabledAsync())
+            if (await radio.IsDisabledAsync() || await IsInsidePopupListboxAsync(radio))
             {
                 continue;
             }
@@ -1332,7 +1478,7 @@ public static class ExternalApplicationFormAssistant
         {
             cancellationToken.ThrowIfCancellationRequested();
             var checkbox = checkboxes.Nth(index);
-            if (await checkbox.IsDisabledAsync() || await checkbox.IsCheckedAsync())
+            if (await checkbox.IsDisabledAsync() || await checkbox.IsCheckedAsync() || await IsInsidePopupListboxAsync(checkbox))
             {
                 continue;
             }
@@ -1390,17 +1536,28 @@ public static class ExternalApplicationFormAssistant
 
             await NoTimeoutPlaywright.SafeScrollIntoViewAsync(field);
 
-            var current = await field.InputValueAsync();
+            if (await field.EvaluateAsync<bool>("el => Boolean(el.closest('header, nav, footer, [role=\"search\"]'))"))
+            {
+                continue;
+            }
+
+            var tag = await field.EvaluateAsync<string>("element => element.tagName.toLowerCase()");
+            if (tag == "select" && await IsShadowedByIcimsDropdownAsync(field))
+            {
+                continue;
+            }
+            var current = await ReadFieldCurrentValueAsync(field, tag);
             if (!string.IsNullOrWhiteSpace(current))
             {
                 continue;
             }
-            if (string.Equals(await field.GetAttributeAsync("role"), "combobox", StringComparison.OrdinalIgnoreCase))
+            var isComboboxField = await IsComboboxFieldAsync(field);
+            if (isComboboxField)
             {
                 var selectedValue = await field.EvaluateAsync<string>(
                     "element => element.closest('.select__control, [class*=\"control\"]')?.querySelector('[class*=\"single-value\"], [class*=\"singleValue\"], [class*=\"multi-value\"], [class*=\"multiValue\"]')?.innerText || " +
                     "element.parentElement?.parentElement?.querySelector('[class*=\"single-value\"], [class*=\"singleValue\"]')?.innerText || ''");
-                if (!string.IsNullOrWhiteSpace(selectedValue))
+                if (!string.IsNullOrWhiteSpace(selectedValue) && !IsPlaceholderOptionText(selectedValue))
                 {
                     continue;
                 }
@@ -1413,9 +1570,22 @@ public static class ExternalApplicationFormAssistant
                 continue;
             }
 
-            var tag = await field.EvaluateAsync<string>("element => element.tagName.toLowerCase()");
             if (tag == "select")
             {
+                var isMultiple = await field.EvaluateAsync<bool>("el => Boolean(el.multiple)");
+                if (isMultiple)
+                {
+                    var matchedValues = await FindMatchingMultiSelectOptionsAsync(field, answer);
+                    if (matchedValues.Count > 0)
+                    {
+                        await field.SelectOptionAsync(matchedValues.ToArray());
+                        await TryMarkAnsweredAsync(field, string.Join(", ", matchedValues));
+                        filledCount++;
+                        Console.WriteLine($"  Selected {matchedValues.Count} option(s) for multi-select '{question}'.");
+                    }
+                    continue;
+                }
+
                 var effectiveAnswer = answer;
                 var option = PersonalProfile.IsReferralSourceQuestion(question)
                     ? await FindFirstSelectableOptionAsync(field)
@@ -1437,13 +1607,11 @@ public static class ExternalApplicationFormAssistant
                     continue;
                 }
                 await field.SelectOptionAsync(option.Value.Value);
-                await field.EvaluateAsync(
-                    "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
-                    effectiveAnswer);
+                await TryMarkAnsweredAsync(field, effectiveAnswer);
                 filledCount++;
                 Console.WriteLine($"  Selected '{option.Value.Value}' for '{question}'.");
             }
-            else if (string.Equals(await field.GetAttributeAsync("role"), "combobox", StringComparison.OrdinalIgnoreCase))
+            else if (isComboboxField)
             {
                 try
                 {
@@ -1451,11 +1619,10 @@ public static class ExternalApplicationFormAssistant
                     var clickTarget = await controlContainer.CountAsync() > 0 ? controlContainer.First : field;
                     await NoTimeoutPlaywright.SafeScrollIntoViewAsync(clickTarget);
                     await clickTarget.ClickAsync();
-                    await page.WaitForTimeoutAsync(250);
 
                     var effectiveComboAnswer = answer;
                     var isReferralSource = PersonalProfile.IsReferralSourceQuestion(question);
-                    var options = page.Locator("[role='option'], .select__option, div[class*='-option']");
+                    var options = await WaitForActiveComboboxOptionsAsync(page, field);
                     var matchingOptions = new List<ILocator>();
                     var availableOptions = new List<string>();
                     for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
@@ -1477,7 +1644,8 @@ public static class ExternalApplicationFormAssistant
                                     effectiveComboAnswer = label;
                                 }
                             }
-                            else if (AnswersEqual(effectiveComboAnswer, label))
+                            else if (AnswersEqual(effectiveComboAnswer, label) ||
+                                     IsWorkAuthorizationMatch(question, effectiveComboAnswer, label))
                             {
                                 matchingOptions.Add(option);
                             }
@@ -1508,6 +1676,7 @@ public static class ExternalApplicationFormAssistant
                     var initialAvailableOptions = availableOptions.ToList();
                     if (matchingOptions.Count == 0 &&
                         !isReferralSource &&
+                        tag == "input" &&
                         (initialOptionCount == 0 || (initialOptionCount > 5 && effectiveComboAnswer.Length <= 40)))
                     {
                         try
@@ -1623,10 +1792,12 @@ public static class ExternalApplicationFormAssistant
                     if (matchingOptions.Count > 1)
                     {
                         var exactMatches = new List<ILocator>();
+                        var expectedApostropheFree = NormalizeOrdered(effectiveComboAnswer.Replace("'", "").Replace("’", ""));
                         foreach (var opt in matchingOptions)
                         {
                             var optText = Regex.Replace(await opt.InnerTextAsync(), @"\s+", " ").Trim();
-                            if (NormalizeOrdered(optText) == NormalizeOrdered(effectiveComboAnswer))
+                            if (NormalizeOrdered(optText) == NormalizeOrdered(effectiveComboAnswer) ||
+                                NormalizeOrdered(optText.Replace("'", "").Replace("’", "")) == expectedApostropheFree)
                             {
                                 exactMatches.Add(opt);
                             }
@@ -1640,9 +1811,7 @@ public static class ExternalApplicationFormAssistant
                     if (matchingOptions.Count == 1)
                     {
                         await matchingOptions[0].ClickAsync();
-                        await field.EvaluateAsync(
-                            "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
-                            effectiveComboAnswer);
+                        await TryMarkAnsweredAsync(field, effectiveComboAnswer);
                         filledCount++;
                         Console.WriteLine($"  Selected '{effectiveComboAnswer}' for '{question}'.");
                     }
@@ -1675,9 +1844,7 @@ public static class ExternalApplicationFormAssistant
                 {
                     await field.FillAsync(answer);
                 }
-                await field.EvaluateAsync(
-                    "(element, value) => { element.setAttribute('data-codex-answered', value); return true; }",
-                    answer);
+                await TryMarkAnsweredAsync(field, answer);
                 filledCount++;
                 Console.WriteLine($"  Filled '{question}'.");
             }
@@ -1702,9 +1869,22 @@ public static class ExternalApplicationFormAssistant
             return false;
         }
 
+        var normalizedAnswerNoApostrophe = NormalizeOrdered(answer.Replace("'", "").Replace("’", ""));
+        var normalizedOptionNoApostrophe = NormalizeOrdered(option.Replace("'", "").Replace("’", ""));
         if (normalizedAnswer == normalizedOption ||
+            normalizedAnswerNoApostrophe == normalizedOptionNoApostrophe ||
             normalizedAnswer.Replace(" or ", " ", StringComparison.Ordinal) ==
             normalizedOption.Replace(" or ", " ", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (normalizedAnswerNoApostrophe is "bachelors degree" or "bachelor degree" or "bachelors" or "bachelor of science" &&
+            (normalizedOptionNoApostrophe is "bachelors degree" or "bachelor degree" or "bachelors" or "bachelor" or
+                "bachelor of science" or "bachelor of science bs" or "bachelor of science b s" or "bs" or "b s" or
+                "undergraduate" or "undergraduate degree" ||
+             normalizedOptionNoApostrophe.StartsWith("bachelors degree ", StringComparison.Ordinal) ||
+             normalizedOptionNoApostrophe.StartsWith("bachelor of science ", StringComparison.Ordinal)))
         {
             return true;
         }
@@ -1721,9 +1901,29 @@ public static class ExternalApplicationFormAssistant
         {
             return true;
         }
+        var isNotVeteranAnswer =
+            normalizedAnswer == "i am not a veteran" ||
+            normalizedAnswer == "not a veteran" ||
+            normalizedAnswer == "i am not a protected veteran" ||
+            normalizedAnswer == "not a protected veteran" ||
+            normalizedAnswer == "non veteran";
+        if (isNotVeteranAnswer &&
+            !normalizedOption.Contains("identify as a veteran", StringComparison.Ordinal) &&
+            !normalizedOption.Contains("just not a protected veteran", StringComparison.Ordinal) &&
+            (normalizedOption == "no" ||
+             normalizedOption.StartsWith("no ", StringComparison.Ordinal) ||
+             normalizedOption.Contains("not a veteran", StringComparison.Ordinal) ||
+             normalizedOption.Contains("not a protected veteran", StringComparison.Ordinal) ||
+             normalizedOption.Contains("non veteran", StringComparison.Ordinal)))
+        {
+            return true;
+        }
         if (normalizedAnswer == "no" &&
+            !normalizedOption.Contains("identify as a veteran", StringComparison.Ordinal) &&
+            !normalizedOption.Contains("just not a protected veteran", StringComparison.Ordinal) &&
             (normalizedOption == "no" || normalizedOption.StartsWith("no ") || normalizedOption == "false" || normalizedOption == "0" ||
              normalizedOption.Contains("not a veteran", StringComparison.OrdinalIgnoreCase) ||
+             normalizedOption.Contains("not a protected veteran", StringComparison.OrdinalIgnoreCase) ||
              normalizedOption.Contains("not hispanic", StringComparison.OrdinalIgnoreCase) ||
              normalizedOption.Contains("have not previously been employed", StringComparison.OrdinalIgnoreCase) ||
              normalizedOption.Contains("have not been employed", StringComparison.OrdinalIgnoreCase) ||
@@ -1747,6 +1947,18 @@ public static class ExternalApplicationFormAssistant
 
         if ((normalizedAnswer == "male" && (normalizedOption == "man" || normalizedOption.StartsWith("man ") || normalizedOption.StartsWith("male "))) ||
             (normalizedAnswer == "female" && (normalizedOption == "woman" || normalizedOption.StartsWith("woman ") || normalizedOption.StartsWith("female "))))
+        {
+            return true;
+        }
+
+        if ((normalizedAnswer == "white" || normalizedAnswer.StartsWith("white ", StringComparison.Ordinal)) &&
+            Regex.IsMatch(normalizedOption, @"\bwhite\b", RegexOptions.IgnoreCase))
+        {
+            return true;
+        }
+
+        if ((normalizedAnswer == "top secret" && (normalizedOption == "ts" || normalizedOption.StartsWith("top secret ", StringComparison.Ordinal))) ||
+            (normalizedAnswer == "ts sci" && (normalizedOption == "ts sci" || normalizedOption.StartsWith("top secret sci", StringComparison.Ordinal))))
         {
             return true;
         }
@@ -2050,6 +2262,131 @@ public static class ExternalApplicationFormAssistant
             }
             """);
 
+    private static async Task<ILocator> WaitForActiveComboboxOptionsAsync(IPage page, ILocator field)
+    {
+        ILocator latest = await GetActiveComboboxOptionsAsync(page, field);
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            await page.WaitForTimeoutAsync(250);
+            latest = await GetActiveComboboxOptionsAsync(page, field);
+            try
+            {
+                var count = await latest.CountAsync();
+                var realOptionCount = 0;
+                for (var i = 0; i < count; i++)
+                {
+                    var opt = latest.Nth(i);
+                    if (!await opt.IsVisibleAsync())
+                    {
+                        continue;
+                    }
+                    var label = Regex.Replace(await opt.InnerTextAsync(), @"\s+", " ").Trim();
+                    if (!string.IsNullOrWhiteSpace(label) &&
+                        !IsPlaceholderOptionText(label) &&
+                        !label.Contains("loading", StringComparison.OrdinalIgnoreCase))
+                    {
+                        realOptionCount++;
+                        break;
+                    }
+                }
+                if (realOptionCount > 0)
+                {
+                    return latest;
+                }
+            }
+            catch (PlaywrightException)
+            {
+            }
+        }
+        return latest;
+    }
+
+    private static async Task<ILocator> GetActiveComboboxOptionsAsync(IPage page, ILocator field)
+    {
+        ILocator rootScope = page.Locator("body");
+        try
+        {
+            var icimsIframe = page.Locator("#icims_content_iframe, iframe[name='icims_content_iframe']");
+            if (await icimsIframe.CountAsync() > 0 && await icimsIframe.First.IsVisibleAsync())
+            {
+                var outerContent = icimsIframe.First.ContentFrame;
+                var nestedFormIframe = outerContent.Locator("#icims_formFrame, iframe[name='icims_formFrame'], iframe[title='iCIMS Form']");
+                if (await nestedFormIframe.CountAsync() > 0 && await nestedFormIframe.First.IsVisibleAsync())
+                {
+                    rootScope = nestedFormIframe.First.ContentFrame.Locator("body");
+                }
+                else
+                {
+                    rootScope = outerContent.Locator("body");
+                }
+            }
+
+            var fieldId = (await field.GetAttributeAsync("id") ?? "").Trim();
+            if (fieldId.EndsWith("_icimsDropdown", StringComparison.OrdinalIgnoreCase))
+            {
+                var baseId = fieldId[..^"_icimsDropdown".Length];
+                var icimsResults = rootScope.Locator($"[id={JsonSerializer.Serialize(baseId + "_dropdown-results")}]");
+                if (await icimsResults.CountAsync() > 0 && await icimsResults.First.IsVisibleAsync())
+                {
+                    var scopedIcims = icimsResults.First.Locator("li[role='option'], li.result-selectable, [role='option']");
+                    if (await scopedIcims.CountAsync() > 0)
+                    {
+                        return scopedIcims;
+                    }
+                }
+            }
+
+            var controlledId = (await field.GetAttributeAsync("aria-controls")
+                ?? await field.GetAttributeAsync("aria-owns")
+                ?? "").Trim();
+            if (!string.IsNullOrWhiteSpace(controlledId))
+            {
+                var firstId = controlledId.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(firstId))
+                {
+                    var controlled = rootScope.Locator($"[id={JsonSerializer.Serialize(firstId)}]").First;
+                    if (await controlled.CountAsync() > 0 && await controlled.IsVisibleAsync())
+                    {
+                        var scoped = controlled.Locator("[role='option'], li");
+                        if (await scoped.CountAsync() > 0)
+                        {
+                            return scoped;
+                        }
+                    }
+                }
+            }
+
+            var popupContainers = rootScope.Locator("[role='listbox']:visible, [data-automation-id='activeListContainer']:visible, .select__menu:visible, .dropdown-results:visible");
+            var popupCount = await popupContainers.CountAsync();
+            for (var i = popupCount - 1; i >= 0; i--)
+            {
+                var scoped = popupContainers.Nth(i).Locator("[role='option']:not([data-automation-id='selectedItem']), .select__option, div[class*='-option'], li.result-selectable");
+                if (await scoped.CountAsync() > 0)
+                {
+                    return scoped;
+                }
+            }
+        }
+        catch (PlaywrightException)
+        {
+        }
+
+        return rootScope.Locator("[role='option']:not([data-automation-id='selectedItem']), .select__option, div[class*='-option']");
+    }
+
+    private static async Task<bool> IsInsidePopupListboxAsync(ILocator element)
+    {
+        try
+        {
+            return await element.EvaluateAsync<bool>(
+                "el => Boolean(el.closest('[role=\"listbox\"], [role=\"option\"], [role=\"menu\"], [data-automation-id=\"activeListContainer\"], [data-automation-id=\"promptOption\"], [data-automation-id=\"menuItem\"]'))");
+        }
+        catch (PlaywrightException)
+        {
+            return false;
+        }
+    }
+
     private static async Task<bool> CheckRadioOrLabelAsync(ILocator formRoot, ILocator radio)
     {
         ILocator? forLabel = null;
@@ -2110,16 +2447,33 @@ public static class ExternalApplicationFormAssistant
         await field.EvaluateAsync<string>(
             """
             element => {
-                const text = node => (node?.innerText || node?.textContent || '').trim();
+                const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+                const text = node => clean(node?.innerText || node?.textContent || '');
+                const isGenericPlaceholder = s => /^(?:select\s+one|select(?:\s+an?\s+option)?|choose(?:\s+one)?|please\s+select|required)(?:\s+required)?\*?$/i.test(clean(s));
                 const labelledBy = (element.getAttribute('aria-labelledby') || '')
                     .split(/\s+/).filter(Boolean)
-                    .map(id => text(document.getElementById(id))).filter(Boolean).join(' ');
+                    .map(id => text(document.getElementById(id)))
+                    .filter(s => s && !isGenericPlaceholder(s))
+                    .join(' ');
                 if (labelledBy) return labelledBy;
-                const labels = Array.from(element.labels || []).map(text).filter(Boolean).join(' ');
+                const labels = Array.from(element.labels || []).map(text).filter(s => s && !isGenericPlaceholder(s)).join(' ');
                 if (labels) return labels;
-                const parent = element.closest('.field, .form-field, .application-question, fieldset, [class*="field"], [class*="question"]');
-                return text(parent) || element.getAttribute('aria-label')
-                    || element.getAttribute('placeholder') || element.getAttribute('name') || '';
+                if (element.id) {
+                    const explicitLabel = document.querySelector(`label[for="${CSS.escape(element.id)}"]`);
+                    const explicitText = text(explicitLabel);
+                    if (explicitText && !isGenericPlaceholder(explicitText)) return explicitText;
+                }
+                const ariaLabel = clean(element.getAttribute('aria-label') || '');
+                if (ariaLabel && !isGenericPlaceholder(ariaLabel)) return ariaLabel;
+                const parent = element.closest('[data-automation-id^="formField"], [data-automation-id="question"], .field, .form-field, .application-question, fieldset, [class*="field"], [class*="question"]');
+                if (parent) {
+                    const promptEl = parent.querySelector('label, legend, [data-automation-id="richText"], [data-automation-id="questionText"]');
+                    const promptText = text(promptEl);
+                    if (promptText && !isGenericPlaceholder(promptText)) return promptText;
+                    const parentText = clean(text(parent).replace(/\bSelect One(?:\s+Required)?\b/gi, ''));
+                    if (parentText && !isGenericPlaceholder(parentText)) return parentText;
+                }
+                return element.getAttribute('placeholder') || element.getAttribute('name') || '';
             }
             """);
 
@@ -2144,13 +2498,102 @@ public static class ExternalApplicationFormAssistant
         return options;
     }
 
+    private static async Task<bool> IsComboboxFieldAsync(ILocator field) =>
+        string.Equals(await field.GetAttributeAsync("role"), "combobox", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(await field.GetAttributeAsync("aria-haspopup"), "listbox", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<bool> IsShadowedByIcimsDropdownAsync(ILocator selectField)
+    {
+        try
+        {
+            return await selectField.EvaluateAsync<bool>(
+                """
+                el => {
+                    if (!el || !el.id) return false;
+                    const dd = document.getElementById(`${el.id}_icimsDropdown`);
+                    if (!dd) return false;
+                    const s = window.getComputedStyle(dd);
+                    const r = dd.getBoundingClientRect();
+                    return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                }
+                """);
+        }
+        catch (PlaywrightException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsWorkAuthorizationMatch(string question, string answer, string optionLabel)
+    {
+        if (!question.Contains("work authorization", StringComparison.OrdinalIgnoreCase) &&
+            !question.Contains("authorized to work", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var positiveAnswer = answer.Equals("Yes", StringComparison.OrdinalIgnoreCase) ||
+            answer.Contains("US Citizen", StringComparison.OrdinalIgnoreCase) ||
+            answer.Contains("Authorized", StringComparison.OrdinalIgnoreCase);
+        if (!positiveAnswer)
+        {
+            return false;
+        }
+
+        return Regex.IsMatch(optionLabel, @"authorized\s+to\s+work", RegexOptions.IgnoreCase) &&
+               !Regex.IsMatch(optionLabel, @"\bnot\s+authorized\b", RegexOptions.IgnoreCase) &&
+               (Regex.IsMatch(optionLabel, @"do\s+not\s+require\s+sponsorship|without\s+sponsorship|no\s+sponsorship", RegexOptions.IgnoreCase) ||
+                !Regex.IsMatch(optionLabel, @"\brequire\s+sponsorship\b", RegexOptions.IgnoreCase));
+    }
+
+    private static async Task<List<string>> FindMatchingMultiSelectOptionsAsync(ILocator field, string answer)
+    {
+        var tokens = answer
+            .Split([',', ';', '|'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(t => t.Trim())
+            .Where(t => t.Length >= 2)
+            .ToList();
+        if (tokens.Count == 0)
+        {
+            return [];
+        }
+
+        var matchedValues = new List<string>();
+        var options = field.Locator("option");
+        var count = await options.CountAsync();
+        for (var i = 0; i < count; i++)
+        {
+            var option = options.Nth(i);
+            var value = await option.GetAttributeAsync("value");
+            var text = (await option.InnerTextAsync()).Trim();
+            if (string.IsNullOrWhiteSpace(value) || IsPlaceholderOptionText(text))
+            {
+                continue;
+            }
+
+            foreach (var token in tokens)
+            {
+                if (AnswersEqual(token, text) ||
+                    text.Contains(token, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedValues.Add(value);
+                    break;
+                }
+            }
+        }
+        return matchedValues;
+    }
+
     private static bool IsPlaceholderOptionText(string text)
     {
         var normalized = NormalizeOrdered(text);
         return string.IsNullOrWhiteSpace(normalized) ||
                normalized is "select" or "select one" or "select an option" or "please select" or
                    "please select one" or "choose" or "choose one" or "choose an option" or
-                   "none selected" or "no options" or "loading";
+                   "none selected" or "no options" or "loading" or "make a selection" or
+                   "type to search" or "please select a country" or "please select a source" or
+                   "please select a state" ||
+               normalized.StartsWith("please select ", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<SelectOptionValue?> FindFirstSelectableOptionAsync(ILocator field)
@@ -2302,26 +2745,55 @@ public static class ResumeUploadAssistant
                 continue;
             }
 
-            var alreadyUploaded = await candidate.Input.GetAttributeAsync("data-tailored-resume-path");
+            if (await candidate.Input.CountAsync() == 0)
+            {
+                continue;
+            }
+
+            string? alreadyUploaded = null;
+            int existingFiles = 0;
+            bool hasWorkdayOrRunnerAttachment = false;
+            try
+            {
+                alreadyUploaded = await candidate.Input.GetAttributeAsync("data-tailored-resume-path", new LocatorGetAttributeOptions { Timeout = 1500 });
+                existingFiles = await candidate.Input.EvaluateAsync<int>("element => element.files?.length || 0", options: new LocatorEvaluateOptions { Timeout = 1500 });
+                hasWorkdayOrRunnerAttachment = await candidate.Input.EvaluateAsync<bool>(
+                    """
+                    el => {
+                        if (el.getAttribute('data-workday-uploaded') || el.getAttribute('data-icims-uploaded')) return true;
+                        const section = el.closest('[data-automation-id="resumeSection"], [data-automation-id="file-upload-drop-zone"], section, form') || document.body;
+                        return Boolean(section.querySelector('[data-automation-id="file-upload-item"], [data-automation-id="delete-file"]'));
+                    }
+                    """,
+                    options: new LocatorEvaluateOptions { Timeout = 1500 });
+            }
+            catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+            {
+                continue;
+            }
             if (string.Equals(alreadyUploaded, resumePath, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
-
-            var existingFiles = await candidate.Input.EvaluateAsync<int>("element => element.files?.length || 0");
-            if (existingFiles > 0 && !replaceExisting)
+            if ((existingFiles > 0 || hasWorkdayOrRunnerAttachment) && !replaceExisting)
             {
                 continue;
             }
 
-            await candidate.Input.SetInputFilesAsync(resumePath);
+            // Tag BEFORE SetInputFilesAsync because React ATS forms (e.g., Greenhouse) immediately unmount
+            // the <input type="file"> element and replace it with an uploaded-file chip after upload.
             try
             {
-                await candidate.Input.EvaluateAsync("(el, p) => el.setAttribute('data-tailored-resume-path', p)", resumePath);
+                await candidate.Input.EvaluateAsync(
+                    "(el, p) => el.setAttribute('data-tailored-resume-path', p)",
+                    resumePath,
+                    new LocatorEvaluateOptions { Timeout = 1500 });
             }
-            catch (PlaywrightException)
+            catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
             {
             }
+
+            await candidate.Input.SetInputFilesAsync(resumePath);
             uploaded++;
             Console.WriteLine($"  Uploaded {resumeFileName} to the resume/file upload field ({description.Split('|')[0].Trim()}).");
         }

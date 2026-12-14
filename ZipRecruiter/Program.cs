@@ -195,10 +195,12 @@ internal static class Program
                         Console.WriteLine($"Skipping non-US / non-remote listing ('{listing.Location}'): {listing.DisplayName}");
                         continue;
                     }
-                    if (MinimumSalaryFilter.TryExtractMinimumSalaryFromText(listing.CardText, out var cardMinSalary, out var cardSalarySnippet) &&
-                        cardMinSalary < MinimumSalaryFilter.MinimumAnnualSalaryUsd)
+                    if (!MinimumSalaryFilter.MeetsMinimumSalary(listing.CardText, out _, out var cardMaxSalary, out var cardSalarySnippet))
                     {
-                        Console.WriteLine($"Skipping listing below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({cardSalarySnippet}, min ${cardMinSalary:N0}): {listing.DisplayName}");
+                        var reason = cardMaxSalary > 0
+                            ? $"{cardSalarySnippet}, max ${cardMaxSalary:N0}"
+                            : cardSalarySnippet;
+                        Console.WriteLine($"Skipping listing with salary range below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} ({reason}): {listing.DisplayName}");
                         continue;
                     }
 
@@ -261,15 +263,17 @@ internal static class Program
                         var salaryCheckText = !string.IsNullOrWhiteSpace(listing.CardText)
                             ? $"{listing.CardText}\n{detailPaneText}"
                             : detailPaneText;
-                        if (!MinimumSalaryFilter.MeetsMinimumSalary(salaryCheckText, out var verifiedMinSalary, out var verifiedSalarySnippet))
+                        if (!MinimumSalaryFilter.MeetsMinimumSalary(salaryCheckText, out var verifiedMinSalary, out var verifiedMaxSalary, out var verifiedSalarySnippet))
                         {
-                            var reason = verifiedMinSalary > 0
-                                ? $"{verifiedSalarySnippet} (min ${verifiedMinSalary:N0})"
-                                : "no USD salary listed";
-                            Console.WriteLine($"Skipping listing without >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({reason}): {listing.DisplayName}");
+                            var reason = verifiedMaxSalary > 0
+                                ? $"{verifiedSalarySnippet} (max ${verifiedMaxSalary:N0})"
+                                : verifiedSalarySnippet;
+                            Console.WriteLine($"Skipping listing with salary range below ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} ({reason}): {listing.DisplayName}");
                             continue;
                         }
-                        Console.WriteLine($"Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (min ${verifiedMinSalary:N0})");
+                        Console.WriteLine(string.IsNullOrWhiteSpace(verifiedSalarySnippet)
+                            ? $"No USD salary listed; proceeding under ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} range-or-unlisted rule."
+                            : $"Verified salary includes/exceeds ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (${verifiedMinSalary:N0}–${verifiedMaxSalary:N0})");
 
                         var applyControls = await FindVisibleApplyControlsAsync(jobPage, selectedInPane);
                         if (applyControls.Count == 0)
@@ -377,100 +381,142 @@ internal static class Program
                             }
                         }
 
-                        if (!IsZipRecruiterHost(applicationPage.Url))
+                        var continueFilling = true;
+                        while (continueFilling)
                         {
-                            if (ShouldSkipApplicationUrl(applicationPage.Url))
+                            continueFilling = false;
+                            if (!IsZipRecruiterHost(applicationPage.Url))
                             {
-                                Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
+                                if (ShouldSkipApplicationUrl(applicationPage.Url))
+                                {
+                                    Console.WriteLine($"Skipping excluded application URL: {applicationPage.Url}");
+                                    break;
+                                }
+
+                                // External ATS / company site — tailor resume now if we skipped tailoring earlier.
+                                if (tailoredResume is null && resumeTailor is not null)
+                                {
+                                    var (jdText, extractedCompany) = await JobDescriptionExtractor.ExtractFromPageAsync(applicationPage, "ZipRecruiter", listing.Title);
+                                    var effectiveCompany = string.IsNullOrWhiteSpace(listing.Company) ? extractedCompany : listing.Company;
+                                    tailoredResume = await resumeTailor.TailorForJobAsync(
+                                        new JobTailoringContext("ZipRecruiter", listing.Title, effectiveCompany, applicationPage.Url, jdText),
+                                        cancellation.Token);
+                                    effectiveResumeText = tailoredResume?.MarkdownText ?? resumeText;
+                                }
+
+                                var externalOutcome = await CompleteExternalApplicationAsync(
+                                    applicationPage,
+                                    listing,
+                                    personalProfile,
+                                    string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
+                                    effectiveResumeText,
+                                    tailoredResume?.PdfPath,
+                                    projectRoot,
+                                    cancellation.Token);
+
+                                if (externalOutcome == ApplicationOutcome.SubmittedConfirmed)
+                                {
+                                    appliedJobs.Add(listing.Key);
+                                    await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
+                                    Console.WriteLine($"Employer confirmed the application for {listing.DisplayName}. Recorded as applied.");
+                                    break;
+                                }
+                                if (externalOutcome == ApplicationOutcome.TimedOutWaitingForInput)
+                                {
+                                    keepCurrentJobTabs = true;
+                                    Console.WriteLine($"Keeping tab open for {listing.DisplayName} and moving on to the next listing after 30 minutes without input.");
+                                    break;
+                                }
+                                if (externalOutcome == ApplicationOutcome.NeedsManual)
+                                {
+                                    Console.WriteLine("Some fields need your input; leaving the application tab open for review.");
+                                }
+                                else if (externalOutcome == ApplicationOutcome.SubmittedUnconfirmed)
+                                {
+                                    Console.WriteLine("Submit was clicked, but no confirmation message was detected. Check the open tab before recording it.");
+                                    await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(applicationPage, projectRoot, "ZipRecruiter", $"Submitted unconfirmed for {listing.DisplayName}");
+                                }
+                            }
+
+                            if (Console.IsInputRedirected)
+                            {
+                                keepCurrentJobTabs = true;
+                                Console.WriteLine($"Leaving application open for {listing.DisplayName} and continuing to the next listing (non-interactive console).");
+                                break;
+                            }
+
+                            Console.Write("\a");
+                            Console.WriteLine("Complete the application in the browser if you want to apply.");
+                            Console.WriteLine("After submitting, type A and press Enter to record it. Type C to continue filling out the application, S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
+                            var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
+                            if (actionResult.TimedOut)
+                            {
+                                keepCurrentJobTabs = true;
+                                break;
+                            }
+                            var action = actionResult.Value?.Trim();
+                            if (action?.Equals("C", StringComparison.OrdinalIgnoreCase) == true)
+                            {
+                                var newestTab = context.Pages.LastOrDefault(p => p != searchPage && !p.IsClosed);
+                                applicationPage = newestTab ?? (!applicationPage.IsClosed ? applicationPage : jobPage);
+                                if (!applicationPage.IsClosed)
+                                {
+                                    await applicationPage.BringToFrontAsync();
+                                }
+                                Console.WriteLine("Continuing to fill out the application...");
+                                if (IsZipRecruiterHost(applicationPage.Url))
+                                {
+                                    var retryQuick = await CompleteZipRecruiterQuickApplyAsync(
+                                        applicationPage,
+                                        listing,
+                                        personalProfile,
+                                        string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
+                                        effectiveResumeText,
+                                        tailoredResume?.PdfPath,
+                                        projectRoot,
+                                        cancellation.Token);
+                                    if (retryQuick == ApplicationOutcome.SubmittedConfirmed)
+                                    {
+                                        appliedJobs.Add(listing.Key);
+                                        await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
+                                        Console.WriteLine($"ZipRecruiter confirmed application for {listing.DisplayName}. Recorded as applied.");
+                                        await DismissConfirmationModalIfPresentAsync(applicationPage);
+                                        break;
+                                    }
+                                    if (retryQuick == ApplicationOutcome.TimedOutWaitingForInput)
+                                    {
+                                        keepCurrentJobTabs = true;
+                                        break;
+                                    }
+                                }
+                                continueFilling = true;
                                 continue;
                             }
-
-                            // External ATS / company site — tailor resume now if we skipped tailoring earlier.
-                            if (tailoredResume is null && resumeTailor is not null)
-                            {
-                                var (jdText, extractedCompany) = await JobDescriptionExtractor.ExtractFromPageAsync(applicationPage, "ZipRecruiter", listing.Title);
-                                var effectiveCompany = string.IsNullOrWhiteSpace(listing.Company) ? extractedCompany : listing.Company;
-                                tailoredResume = await resumeTailor.TailorForJobAsync(
-                                    new JobTailoringContext("ZipRecruiter", listing.Title, effectiveCompany, applicationPage.Url, jdText),
-                                    cancellation.Token);
-                                effectiveResumeText = tailoredResume?.MarkdownText ?? resumeText;
-                            }
-
-                            var externalOutcome = await CompleteExternalApplicationAsync(
-                                applicationPage,
-                                listing,
-                                personalProfile,
-                                string.IsNullOrWhiteSpace(effectiveResumeText) ? null : localModel,
-                                effectiveResumeText,
-                                tailoredResume?.PdfPath,
-                                projectRoot,
-                                cancellation.Token);
-
-                            if (externalOutcome == ApplicationOutcome.SubmittedConfirmed)
+                            if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
                             {
                                 appliedJobs.Add(listing.Key);
                                 await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
-                                Console.WriteLine($"Employer confirmed the application for {listing.DisplayName}. Recorded as applied.");
-                                continue;
+                                Console.WriteLine("Recorded as applied.");
+                                if (IsZipRecruiterHost(applicationPage.Url))
+                                {
+                                    await DismissConfirmationModalIfPresentAsync(applicationPage);
+                                }
                             }
-                            if (externalOutcome == ApplicationOutcome.TimedOutWaitingForInput)
+                            else if (action?.Equals("S", StringComparison.OrdinalIgnoreCase) == true)
+                            {
+                                Console.WriteLine("Skipped without recording.");
+                                if (IsZipRecruiterHost(applicationPage.Url))
+                                {
+                                    await DismissConfirmationModalIfPresentAsync(applicationPage);
+                                }
+                            }
+                            else if (action is null)
                             {
                                 keepCurrentJobTabs = true;
-                                Console.WriteLine($"Keeping tab open for {listing.DisplayName} and moving on to the next listing after 30 minutes without input.");
-                                continue;
+                                keepJobPagesForTroubleshooting = true;
+                                keepOpenReason = $"Console input ended while reviewing {listing.DisplayName}.";
+                                return 0;
                             }
-                            if (externalOutcome == ApplicationOutcome.NeedsManual)
-                            {
-                                Console.WriteLine("Some fields need your input; leaving the application tab open for review.");
-                            }
-                            else if (externalOutcome == ApplicationOutcome.SubmittedUnconfirmed)
-                            {
-                                Console.WriteLine("Submit was clicked, but no confirmation message was detected. Check the open tab before recording it.");
-                                await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(applicationPage, projectRoot, "ZipRecruiter", $"Submitted unconfirmed for {listing.DisplayName}");
-                            }
-                        }
-
-                        if (Console.IsInputRedirected)
-                        {
-                            keepCurrentJobTabs = true;
-                            Console.WriteLine($"Leaving application open for {listing.DisplayName} and continuing to the next listing (non-interactive console).");
-                            continue;
-                        }
-
-                        Console.Write("\a");
-                        Console.WriteLine("Complete the application in the browser if you want to apply.");
-                        Console.WriteLine("After submitting, type A and press Enter to record it. Type S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
-                        var actionResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellation.Token);
-                        if (actionResult.TimedOut)
-                        {
-                            keepCurrentJobTabs = true;
-                            continue;
-                        }
-                        var action = actionResult.Value?.Trim();
-                        if (action?.Equals("A", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            appliedJobs.Add(listing.Key);
-                            await SaveAppliedJobsAsync(appliedJobsPath, appliedJobs);
-                            Console.WriteLine("Recorded as applied.");
-                            if (IsZipRecruiterHost(applicationPage.Url))
-                            {
-                                await DismissConfirmationModalIfPresentAsync(applicationPage);
-                            }
-                        }
-                        else if (action?.Equals("S", StringComparison.OrdinalIgnoreCase) == true)
-                        {
-                            Console.WriteLine("Skipped without recording.");
-                            if (IsZipRecruiterHost(applicationPage.Url))
-                            {
-                                await DismissConfirmationModalIfPresentAsync(applicationPage);
-                            }
-                        }
-                        else if (action is null)
-                        {
-                            keepCurrentJobTabs = true;
-                            keepJobPagesForTroubleshooting = true;
-                            keepOpenReason = $"Console input ended while reviewing {listing.DisplayName}.";
-                            return 0;
                         }
 
                         if (!openedOwnJobTab && applicationPopup is null &&
@@ -1438,11 +1484,14 @@ internal static class Program
                 return ApplicationOutcome.SubmittedConfirmed;
             }
 
-            var dialog = page.Locator("[role='dialog'], [aria-modal='true'], [class*='modal' i]:has(button), [class*='Modal' i]:has(button), [class*='drawer' i]:has(button)");
-            if (await dialog.CountAsync() == 0 || !await dialog.First.IsVisibleAsync())
+            var dialog = page.Locator(
+                "[role='dialog'], [aria-modal='true'], form:has([id^='screening-']), form:has([name*='question_']), [class*='modal' i]:has(form, [role='combobox'], button), [class*='Modal' i]:has(button), [class*='drawer' i]:has(button)");
+            var hasContainer = await dialog.CountAsync() > 0 && await dialog.First.IsVisibleAsync();
+            var hasForm = await HasVisibleApplicationFormAsync(page);
+            if (!hasContainer && !hasForm)
             {
-                // 1-Click Apply often completes instantly without opening a modal — poll briefly for button/card status or a modal.
-                for (var poll = 0; poll < 8; poll++)
+                // 1-Click Apply often completes instantly or opens a screening form after a short delay.
+                for (var poll = 0; poll < 10; poll++)
                 {
                     await page.WaitForTimeoutAsync(450);
                     if (await HasConfirmationAsync(page) ||
@@ -1451,21 +1500,23 @@ internal static class Program
                     {
                         return ApplicationOutcome.SubmittedConfirmed;
                     }
-                    if (await dialog.CountAsync() > 0 && await dialog.First.IsVisibleAsync())
+                    hasContainer = await dialog.CountAsync() > 0 && await dialog.First.IsVisibleAsync();
+                    hasForm = await HasVisibleApplicationFormAsync(page);
+                    if (hasContainer || hasForm)
                     {
                         break;
                     }
                 }
 
-                if (await dialog.CountAsync() == 0 || !await dialog.First.IsVisibleAsync())
+                if (!hasContainer && !hasForm)
                 {
                     await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(page, projectRoot, "ZipRecruiter", $"Quick Apply did not confirm or open a modal for {listing.DisplayName}");
                     return ApplicationOutcome.NeedsManual;
                 }
             }
 
-            // Fill any screening questions inside the Quick Apply modal
-            if (await HasVisibleApplicationFormAsync(page))
+            // Fill known fields from personal.md and interactively prompt for any unknown screening questions (saving answers to personal.md).
+            if (hasForm || await HasVisibleApplicationFormAsync(page))
             {
                 var fillResult = await ExternalApplicationFormAssistant.DraftBlankFieldsAsync(
                     page,
@@ -1479,7 +1530,7 @@ internal static class Program
 
                 if (fillResult.FilledCount > 0)
                 {
-                    Console.WriteLine($"  Filled {fillResult.FilledCount} Quick Apply modal field(s).");
+                    Console.WriteLine($"  Filled {fillResult.FilledCount} Quick Apply screening field(s).");
                 }
                 if (fillResult.TimedOutWaitingForInput)
                 {
@@ -1502,20 +1553,35 @@ internal static class Program
                 }
             }
 
-            var submitButtons = await GetVisibleLocatorsAsync(dialog.First.GetByRole(AriaRole.Button, new() { NameRegex = SubmitButtonName }));
+            ILocator actionScope = hasContainer ? dialog.First : page.Locator("body");
+            var submitButtons = await GetVisibleLocatorsAsync(actionScope.GetByRole(AriaRole.Button, new() { NameRegex = PreferredSubmitButtonName }));
+            if (submitButtons.Count == 0)
+            {
+                submitButtons = await GetVisibleLocatorsAsync(actionScope.GetByRole(AriaRole.Button, new() { NameRegex = SubmitButtonName }));
+            }
+            if (submitButtons.Count == 0 && hasContainer)
+            {
+                submitButtons = await FindPrimarySubmitButtonsAsync(page);
+            }
             if (submitButtons.Count == 1 && await submitButtons[0].IsEnabledAsync())
             {
                 Console.WriteLine($"  Clicking Quick Apply submit for {listing.DisplayName}...");
                 await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, submitButtons[0], "ZipRecruiter", projectRoot, cancellationToken);
                 await page.WaitForTimeoutAsync(2000);
-                if (await HasConfirmationAsync(page) || await IsDetailAlreadyAppliedAsync(page, inSplitPane: true))
+                if (await HasConfirmationAsync(page) ||
+                    await IsDetailAlreadyAppliedAsync(page, inSplitPane: true) ||
+                    await IsListingCardMarkedAppliedAsync(page, listing))
                 {
                     return ApplicationOutcome.SubmittedConfirmed;
                 }
                 continue;
             }
 
-            var nextButtons = await GetVisibleLocatorsAsync(dialog.First.GetByRole(AriaRole.Button, new() { NameRegex = NextButtonName }));
+            var nextButtons = await GetVisibleLocatorsAsync(actionScope.GetByRole(AriaRole.Button, new() { NameRegex = NextButtonName }));
+            if (nextButtons.Count == 0 && hasContainer)
+            {
+                nextButtons = await GetVisibleLocatorsAsync(page.GetByRole(AriaRole.Button, new() { NameRegex = NextButtonName }));
+            }
             if (nextButtons.Count == 1 && await nextButtons[0].IsEnabledAsync())
             {
                 Console.WriteLine($"  Advancing Quick Apply step {step + 1}...");
@@ -1834,27 +1900,49 @@ internal static class Program
 
         try
         {
-            await page.EvaluateAsync("() => window.scrollTo(0, document.body.scrollHeight)");
+            // Scroll both the page and any scrollable left-hand job list rail so pagination controls enter the viewport.
+            await page.EvaluateAsync(
+                """
+                () => {
+                    const scrollables = Array.from(document.querySelectorAll('div, section, main, aside'))
+                        .filter(el => {
+                            const style = window.getComputedStyle(el);
+                            const rect = el.getBoundingClientRect();
+                            return style.display !== 'none' &&
+                                style.visibility !== 'hidden' &&
+                                rect.height > 200 &&
+                                (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+                                el.scrollHeight > el.clientHeight + 50;
+                        });
+                    for (const el of scrollables) {
+                        el.scrollTop = el.scrollHeight;
+                    }
+                    window.scrollTo(0, document.body.scrollHeight);
+                }
+                """);
             await page.WaitForTimeoutAsync(1200);
 
-            var nextControls = await GetVisibleLocatorsAsync(
-                page.Locator("a[title*='Next' i], a[aria-label*='Next' i], button[aria-label*='Next' i], a:has-text('Next Page'), button:has-text('Next Page')"));
-            if (nextControls.Count == 0)
+            var nextControl = await FindPaginationNextControlAsync(page);
+            if (nextControl is not null)
             {
-                nextControls = await GetVisibleLocatorsAsync(
-                    page.GetByRole(AriaRole.Link, new() { NameRegex = new Regex(@"^\s*next(?:\s+page)?\s*$", RegexOptions.IgnoreCase) }));
-            }
-            if (nextControls.Count == 0)
-            {
-                nextControls = await GetVisibleLocatorsAsync(
-                    page.GetByRole(AriaRole.Button, new() { NameRegex = new Regex(@"^\s*(?:next(?:\s+page)?|load\s+more|show\s+more)\s*$", RegexOptions.IgnoreCase) }));
-            }
-
-            if (nextControls.Count >= 1 && await nextControls[0].IsEnabledAsync())
-            {
+                var nextHref = await nextControl.EvaluateAsync<string>("el => (el.tagName === 'A' && el.href) ? el.href : ''");
                 Console.WriteLine("Advancing to next page of ZipRecruiter results...");
-                await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, nextControls[0], "ZipRecruiter");
-                await page.WaitForTimeoutAsync(2000);
+                await NoTimeoutPlaywright.SafeScrollIntoViewAsync(nextControl);
+                await page.WaitForTimeoutAsync(300);
+
+                if (!string.IsNullOrWhiteSpace(nextHref) &&
+                    Uri.TryCreate(nextHref, UriKind.Absolute, out var nextUri) &&
+                    (nextUri.Scheme == Uri.UriSchemeHttp || nextUri.Scheme == Uri.UriSchemeHttps) &&
+                    !string.Equals(nextHref, page.Url, StringComparison.OrdinalIgnoreCase))
+                {
+                    await page.GotoAsync(nextHref, new PageGotoOptions { WaitUntil = WaitUntilState.DOMContentLoaded });
+                    await page.WaitForTimeoutAsync(2000);
+                }
+                else
+                {
+                    await NoTimeoutPlaywright.ClickWithOverlayCheckAsync(page, nextControl, "ZipRecruiter");
+                    await page.WaitForTimeoutAsync(2000);
+                }
             }
 
             var afterListings = await ReadListingsAsync(page);
@@ -1864,6 +1952,75 @@ internal static class Program
         {
             return false;
         }
+    }
+
+    private static async Task<ILocator?> FindPaginationNextControlAsync(IPage page)
+    {
+        var candidates = new List<ILocator>();
+        var exactSelectors = new[]
+        {
+            "a[rel='next']",
+            "a[title='Next Page' i]",
+            "a[aria-label='Next Page' i]",
+            "button[aria-label='Next Page' i]",
+            "a[title='Next' i]",
+            "a[aria-label='Next' i]",
+            "button[aria-label='Next' i]",
+            "a[aria-label='Go to next page' i]",
+            "button[aria-label='Go to next page' i]"
+        };
+        foreach (var selector in exactSelectors)
+        {
+            candidates.AddRange(await GetVisibleLocatorsAsync(page.Locator(selector)));
+        }
+
+        if (candidates.Count == 0)
+        {
+            var nextLinkRegex = new Regex(@"^\s*(?:next(?:\s+page)?|go\s+to\s+next\s+page)\s*$", RegexOptions.IgnoreCase);
+            var nextButtonRegex = new Regex(@"^\s*(?:next(?:\s+page)?|go\s+to\s+next\s+page|load\s+more|show\s+more)\s*$", RegexOptions.IgnoreCase);
+            candidates.AddRange(await GetVisibleLocatorsAsync(page.GetByRole(AriaRole.Link, new() { NameRegex = nextLinkRegex })));
+            candidates.AddRange(await GetVisibleLocatorsAsync(page.GetByRole(AriaRole.Button, new() { NameRegex = nextButtonRegex })));
+        }
+
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                if (!await candidate.IsEnabledAsync())
+                {
+                    continue;
+                }
+
+                var isValidPagination = await candidate.EvaluateAsync<bool>(
+                    """
+                    el => {
+                        if (el.getAttribute('aria-disabled') === 'true' || el.hasAttribute('disabled')) return false;
+                        // Never mistake a job card link (e.g. "NextGen Platform Software Developer") for pagination.
+                        if (el.closest('article, [data-testid*="job-card" i], [data-testid*="job-listing" i]')) return false;
+                        const label = [
+                            el.getAttribute('aria-label') || '',
+                            el.getAttribute('title') || '',
+                            (el.innerText || '').trim()
+                        ].join(' ').trim();
+                        if (label && !/\b(?:next|load\s+more|show\s+more)\b/i.test(label) && el.getAttribute('rel') !== 'next') return false;
+                        if (el.tagName === 'A') {
+                            const href = (el.getAttribute('href') || '').toLowerCase();
+                            if (href.includes('/c/') || href.includes('/jobs/') || href.includes('/job-redirect')) return false;
+                        }
+                        return true;
+                    }
+                    """);
+                if (isValidPagination)
+                {
+                    return candidate;
+                }
+            }
+            catch (PlaywrightException)
+            {
+            }
+        }
+
+        return null;
     }
 
     private static async Task ReportListingDiagnosticsAsync(IPage page)

@@ -1,6 +1,6 @@
 # Greenhouse Job Search
 
-A .NET 8 console workflow that follows the LinkedIn applicator's Playwright and persistent Chromium pattern. It opens the Greenhouse search with these filters: posted in the past five days, salary above $160,000, remote, and full-time, part-time, contract, or temporary.
+A .NET 8 console workflow that follows the LinkedIn applicator's Playwright and persistent Chromium pattern. It opens the Greenhouse search with these filters: query `software engineer`, posted in the past five days, salary above $180,000, remote, and full-time, part-time, contract, or temporary.
 
 ## Run
 

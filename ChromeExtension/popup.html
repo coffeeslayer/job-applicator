@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Job Applicator Autofill</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div>
+        <h1>Job Applicator Autofill</h1>
+        <p id="profile-summary" class="subtitle">Loading profile...</p>
+      </div>
+      <span class="kbd" title="Keyboard shortcut">Alt+Shift+F</span>
+    </header>
+
+    <section class="actions">
+      <button id="btn-fill" class="btn btn-primary">
+        ⚡ Fill Form (All Frames)
+      </button>
+      <div class="action-row">
+        <button id="btn-tailor-resume" class="btn btn-teal" title="Tailor resume to this job via local ResumeTailorBridge and attach PDF">
+          📄 Tailor &amp; Upload Resume
+        </button>
+        <button id="btn-fill-work" class="btn btn-secondary" title="Also fills iCIMS Education (Troy University, removes COMPTIA) & 6-employer Work History">
+          📋 Work / Edu
+        </button>
+      </div>
+    </section>
+
+    <section class="card queue-card">
+      <div class="bridge-row">
+        <span class="section-title">Job Queue (Remote $180k+)</span>
+        <div class="queue-badges">
+          <span id="queue-count-pill" class="pill pill-muted">0 queued</span>
+          <button id="btn-scout-now" class="btn-tiny" title="Run background ATS scout now (Workday, iCIMS, Greenhouse, Ashby, Lever)">🔄 Scan</button>
+        </div>
+      </div>
+
+      <div class="queue-controls">
+        <button id="btn-queue-next" class="btn btn-green">▶ Start / Next Job</button>
+        <select id="queue-platform" class="queue-select" title="Filter by ATS board">
+          <option value="all">All Boards</option>
+          <option value="Greenhouse">Greenhouse</option>
+          <option value="Ashby">Ashby</option>
+          <option value="Lever">Lever</option>
+          <option value="Workday">Workday</option>
+          <option value="Icims">iCIMS</option>
+        </select>
+      </div>
+
+      <div class="queue-subrow">
+        <label class="toggle-row compact-toggle">
+          <input type="checkbox" id="opt-queue-listed-only" />
+          <span>Listed $180k+ only</span>
+        </label>
+        <label class="btn-tiny file-btn-subtle" title="Load job-queue.json or job-queue.txt directly if bridge is offline">
+          📂 Import File
+          <input type="file" id="file-import-queue" accept=".json,.txt" hidden />
+        </label>
+      </div>
+
+      <div id="queue-status" class="hint">Checking queue...</div>
+      <div id="queue-list" class="queue-list hidden"></div>
+    </section>
+
+    <section class="card bridge-card">
+      <div class="bridge-row">
+        <span class="section-title">Resume Tailor Bridge</span>
+        <span id="bridge-pill" class="pill pill-muted">Checking...</span>
+      </div>
+      <div id="bridge-detail" class="hint">Connecting to http://127.0.0.1:17420...</div>
+      <div id="captured-job" class="tiny-job hidden"></div>
+    </section>
+
+    <section id="result-panel" class="card hidden">
+      <div class="result-header">
+        <span id="result-badge" class="badge"></span>
+        <span id="result-frames" class="muted"></span>
+      </div>
+      <div id="result-error" class="error hidden"></div>
+
+      <div id="unanswered-block" class="list-block hidden">
+        <div class="list-title warn">Needs Your Input (Required)</div>
+        <ul id="unanswered-list" class="item-list"></ul>
+      </div>
+
+      <div id="filled-block" class="list-block hidden">
+        <div class="list-title ok">Filled Fields</div>
+        <ul id="filled-list" class="item-list"></ul>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title">Options</div>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="opt-auto-auth" checked />
+        <span>Auto-fill login &amp; create-account screens on job portals</span>
+      </label>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="opt-auto-resume" checked />
+        <span>Auto-tailor &amp; upload resume when a resume file input appears</span>
+      </label>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="opt-fix-address" checked />
+        <span>Fix resume-parsed address (override San Francisco, CA → Navarre, FL)</span>
+      </label>
+
+      <label class="toggle-row">
+        <input type="checkbox" id="opt-show-hud" checked />
+        <span>Show floating Fill bar on job application pages</span>
+      </label>
+
+      <div class="password-block">
+        <label for="opt-password" class="field-label">
+          Portal Password <span class="muted">(stored locally in Chrome only)</span>
+        </label>
+        <div class="input-row">
+          <input type="password" id="opt-password" placeholder="Optional — fills login/create-account password" autocomplete="off" />
+          <button id="btn-save-pw" class="btn-small">Save</button>
+          <button id="btn-clear-pw" class="btn-small btn-ghost">Clear</button>
+        </div>
+        <div id="pw-status" class="tiny-status"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="section-title">Profile Source (personal.md)</div>
+      <p class="hint">
+        Bundled with <code>default-profile.json</code>. You can also import an updated <code>personal.md</code> right here without reloading the extension.
+      </p>
+      <div class="profile-actions">
+        <label class="btn-small file-btn">
+          Import personal.md
+          <input type="file" id="file-import-md" accept=".md,.txt" hidden />
+        </label>
+        <button id="btn-reset-profile" class="btn-small btn-ghost">Use Bundled Default</button>
+      </div>
+      <div id="profile-status" class="tiny-status"></div>
+    </section>
+
+    <footer class="footer">
+      Never auto-clicks Submit/Next or interacts with CAPTCHAs. You review &amp; submit.
+    </footer>
+  </div>
+
+  <script src="matcher.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

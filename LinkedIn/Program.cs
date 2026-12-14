@@ -568,17 +568,6 @@ internal static class Program
                     continue;
                 }
 
-                var selectedDetailText = await ReadSelectedJobDetailTextAsync(page);
-                if (!MinimumSalaryFilter.MeetsMinimumSalary(selectedDetailText, out var verifiedMinSalary, out var verifiedSalarySnippet))
-                {
-                    var reason = verifiedMinSalary > 0
-                        ? $"{verifiedSalarySnippet} (min ${verifiedMinSalary:N0})"
-                        : "no USD salary listed";
-                    Console.WriteLine($"  Skipping listing without >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({reason}): {title}");
-                    continue;
-                }
-                Console.WriteLine($"  Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (min ${verifiedMinSalary:N0})");
-
                 TailoredResumeArtifact? tailoredResume = null;
                 async Task<TailoredResumeArtifact?> EnsureTailoredResumeAsync()
                 {
@@ -854,49 +843,6 @@ internal static class Program
 
     private sealed record JobListing(string Identity, string? JobId, ILocator Card);
 
-    private static async Task<string> ReadSelectedJobDetailTextAsync(IPage page)
-    {
-        if (page.IsClosed)
-        {
-            return "";
-        }
-
-        try
-        {
-            return await page.EvaluateAsync<string>(
-                """
-                () => {
-                    const selectors = [
-                        '.jobs-search__job-details',
-                        '.jobs-details__main-content',
-                        '.job-view-layout',
-                        'main .scaffold-layout__detail'
-                    ];
-                    for (const selector of selectors) {
-                        const node = document.querySelector(selector);
-                        if (node) {
-                            const rect = node.getBoundingClientRect();
-                            if (rect.width > 0 && rect.height > 0 && (node.innerText || '').trim().length > 80) {
-                                return node.innerText;
-                            }
-                        }
-                    }
-                    const rightBlocks = Array.from(document.querySelectorAll('section, article, main > div'))
-                        .filter(el => {
-                            const rect = el.getBoundingClientRect();
-                            return rect.width > 200 && rect.height > 150 && rect.left >= window.innerWidth * 0.34;
-                        })
-                        .sort((a, b) => (b.innerText || '').length - (a.innerText || '').length);
-                    return rightBlocks.length > 0 ? (rightBlocks[0].innerText || '') : '';
-                }
-                """) ?? "";
-        }
-        catch (PlaywrightException)
-        {
-            return "";
-        }
-    }
-
     private static async Task<List<ILocator>> GetVisibleButtonsAsync(ILocator buttons)
     {
         var visibleButtons = new List<ILocator>();
@@ -1037,53 +983,54 @@ internal static class Program
 
             Console.WriteLine();
             Console.WriteLine($"External company application opened for {jobTitle}.");
-            var submitted = await CompleteExternalApplicationAsync(
-                externalPage,
-                jobTitle,
-                localModel,
-                effectiveResumeText,
-                residenceCityStateZip,
-                personalProfile,
-                cancellationToken,
-                tailoredResume?.PdfPath,
-                projectRoot);
-            if (submitted || ContainsExternalConfirmation(await externalPage.Locator("body").InnerTextAsync()))
+            while (true)
             {
-                appliedJobs.Add(jobId);
-                await SaveListingIdsAsync(appliedJobsPath, appliedJobs);
-                Console.WriteLine("  External application confirmation detected and recorded.");
-                return true;
-            }
-
-            if (IsDiagnosticRun)
-            {
-                keepExternalPageForTroubleshooting = true;
-                Console.WriteLine();
-                Console.WriteLine("Diagnostic run stopped at the external application page. No answers were filled or submitted.");
-                Console.WriteLine("Inspect the open job tab, then press Enter here to close the runner.");
-                await Console.In.ReadLineAsync(cancellationToken);
-                return false;
-            }
-
-            Console.WriteLine();
-            Console.WriteLine("Finish any unanswered application questions and submit the application in the open job tab.");
-            Console.WriteLine("If the page already shows a success message, do not submit again. Press SPACE here to close this tab and continue to LinkedIn's next listing.");
-            if (Console.IsInputRedirected)
-            {
-                keepExternalPageForTroubleshooting = true;
-                await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(externalPage, projectRoot, "LinkedIn", $"External application paused for manual review: {jobTitle}");
-                Console.WriteLine($"  Leaving external application tab open for {jobTitle} and continuing to the next LinkedIn listing.");
-                if (!sourcePage.IsClosed)
+                var submitted = await CompleteExternalApplicationAsync(
+                    externalPage,
+                    jobTitle,
+                    localModel,
+                    effectiveResumeText,
+                    residenceCityStateZip,
+                    personalProfile,
+                    cancellationToken,
+                    tailoredResume?.PdfPath,
+                    projectRoot);
+                if (submitted || (!externalPage.IsClosed && ContainsExternalConfirmation(await externalPage.Locator("body").InnerTextAsync())))
                 {
-                    await sourcePage.BringToFrontAsync();
-                    await sourcePage.WaitForTimeoutAsync(400);
+                    appliedJobs.Add(jobId);
+                    await SaveListingIdsAsync(appliedJobsPath, appliedJobs);
+                    Console.WriteLine("  External application confirmation detected and recorded.");
+                    return true;
                 }
-                return !sourcePage.IsClosed;
-            }
-            else
-            {
-                var (_, timedOut) = await ConsolePromptTimeout.ReadKeyAsync(ConsoleKey.Spacebar, cancellationToken: cancellationToken);
-                if (timedOut)
+
+                if (IsDiagnosticRun)
+                {
+                    keepExternalPageForTroubleshooting = true;
+                    Console.WriteLine();
+                    Console.WriteLine("Diagnostic run stopped at the external application page. No answers were filled or submitted.");
+                    Console.WriteLine("Inspect the open job tab, then press Enter here to close the runner.");
+                    await Console.In.ReadLineAsync(cancellationToken);
+                    return false;
+                }
+
+                Console.WriteLine();
+                Console.WriteLine("Finish any unanswered application questions and submit the application in the open job tab.");
+                Console.WriteLine("After submitting, type A and press Enter to record it. Type C to continue filling out the application, S to skip, or just press Enter to leave it unrecorded (auto-skips after 30 minutes).");
+                if (Console.IsInputRedirected)
+                {
+                    keepExternalPageForTroubleshooting = true;
+                    await NoTimeoutPlaywright.DumpPageDiagnosticsAsync(externalPage, projectRoot, "LinkedIn", $"External application paused for manual review: {jobTitle}");
+                    Console.WriteLine($"  Leaving external application tab open for {jobTitle} and continuing to the next LinkedIn listing.");
+                    if (!sourcePage.IsClosed)
+                    {
+                        await sourcePage.BringToFrontAsync();
+                        await sourcePage.WaitForTimeoutAsync(400);
+                    }
+                    return !sourcePage.IsClosed;
+                }
+
+                var handoffResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
+                if (handoffResult.TimedOut)
                 {
                     keepExternalPageForTroubleshooting = true;
                     if (!sourcePage.IsClosed)
@@ -1093,21 +1040,49 @@ internal static class Program
                     }
                     return !sourcePage.IsClosed;
                 }
-            }
 
-            if (sourcePage.IsClosed)
-            {
-                return false;
+                var handoffAction = (handoffResult.Value ?? "").Trim();
+                if (handoffAction.Equals("C", StringComparison.OrdinalIgnoreCase))
+                {
+                    var newestTab = sourcePage.Context.Pages.LastOrDefault(p => p != sourcePage && !p.IsClosed);
+                    if (newestTab is not null)
+                    {
+                        externalPage = newestTab;
+                    }
+                    if (!externalPage.IsClosed)
+                    {
+                        await externalPage.BringToFrontAsync();
+                    }
+                    Console.WriteLine("  Continuing to fill out the external application...");
+                    continue;
+                }
+
+                if (sourcePage.IsClosed)
+                {
+                    return false;
+                }
+
+                if (handoffAction.Equals("A", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!externalPage.IsClosed &&
+                        ContainsExternalConfirmation(await externalPage.Locator("body").InnerTextAsync()))
+                    {
+                        Console.WriteLine("  External application confirmation detected.");
+                    }
+                    appliedJobs.Add(jobId);
+                    await SaveListingIdsAsync(appliedJobsPath, appliedJobs);
+                    Console.WriteLine("  Recorded this job as applied.");
+                    return true;
+                }
+                if (handoffAction.Equals("S", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine("  Skipped without recording.");
+                    return !sourcePage.IsClosed;
+                }
+
+                keepExternalPageForTroubleshooting = true;
+                return !sourcePage.IsClosed;
             }
-            if (!externalPage.IsClosed &&
-                ContainsExternalConfirmation(await externalPage.Locator("body").InnerTextAsync()))
-            {
-                Console.WriteLine("  External application confirmation detected.");
-            }
-            appliedJobs.Add(jobId);
-            await SaveListingIdsAsync(appliedJobsPath, appliedJobs);
-            Console.WriteLine("  Recorded this job after your manual completion handoff.");
-            return true;
         }
         catch (PlaywrightException ex)
         {
@@ -1976,10 +1951,11 @@ internal static class Program
             {
                 Console.WriteLine(
                     "This application has a field the app cannot safely handle. "
-                    + "Complete or skip it manually in the browser, then press Enter "
-                    + "to continue (auto-skips after 30 minutes; Ctrl+C stops the run).");
+                    + "Complete it manually in the browser, then type C or press Enter "
+                    + "to continue filling out (type S to skip; auto-skips after 30 minutes; Ctrl+C stops the run).");
                 var manualResult = await ConsolePromptTimeout.ReadLineAsync(cancellationToken: cancellationToken);
-                if (manualResult.TimedOut || manualResult.EndOfStream || manualResult.Value is null)
+                if (manualResult.TimedOut || manualResult.EndOfStream || manualResult.Value is null ||
+                    manualResult.Value.Trim().Equals("S", StringComparison.OrdinalIgnoreCase))
                 {
                     return ApplyResult.ManualReviewPending;
                 }

@@ -7,9 +7,11 @@ $runners = @(
     @{ Name = "Dice";           Proc = "DiceJobSearch";           Proj = "Dice\DiceJobSearch.csproj" },
     @{ Name = "Greenhouse";     Proc = "GreenhouseJobSearch";     Proj = "Greenhouse\GreenhouseJobSearch.csproj" },
     @{ Name = "LinkedIn";       Proc = "LinkedInJobSearch";       Proj = "LinkedIn\LinkedInJobSearch.csproj" },
-    @{ Name = "WorkAtAStartup"; Proc = "WorkAtAStartupJobSearch"; Proj = "WorkAtAStartup\WorkAtAStartupJobSearch.csproj" },
+    # @{ Name = "WorkAtAStartup"; Proc = "WorkAtAStartupJobSearch"; Proj = "WorkAtAStartup\WorkAtAStartupJobSearch.csproj" },
     @{ Name = "RemoteSource";   Proc = "RemoteSourceJobSearch";   Proj = "RemoteSource\RemoteSourceJobSearch.csproj" },
-    @{ Name = "ZipRecruiter";   Proc = "ZipRecruiterJobSearch";   Proj = "ZipRecruiter\ZipRecruiterJobSearch.csproj" }
+    # @{ Name = "ZipRecruiter";   Proc = "ZipRecruiterJobSearch";   Proj = "ZipRecruiter\ZipRecruiterJobSearch.csproj" },
+    @{ Name = "Workday";        Proc = "WorkdayJobSearch";        Proj = "Workday\WorkdayJobSearch.csproj" },
+    @{ Name = "Icims";          Proc = "IcimsJobSearch";          Proj = "Icims\IcimsJobSearch.csproj" }
 )
 
 if ($Restart) {

@@ -59,6 +59,12 @@ static class AnswerMatcherTests
         Console.WriteLine("PASS saves reusable learned answers to personal.md while filtering unsafe prompts");
         EnforcesMinimumSalary180kUsdFilter();
         Console.WriteLine("PASS enforces $180,000 minimum USD salary filter");
+        ParsesTailoredExperienceRolesAndDates();
+        Console.WriteLine("PASS parses tailored resume experience roles and Workday date ranges");
+        await ManagesJobQueueStoreDedupSortingAndStatuses();
+        Console.WriteLine("PASS manages job queue persistence, deduplication, priority sorting, and statuses");
+        EvaluatesAtsScoutPostingsAndFilters();
+        Console.WriteLine("PASS evaluates ATS scout JSON payloads and Remote/$180k/title filters");
         return 0;
     }
 
@@ -828,8 +834,52 @@ static class AnswerMatcherTests
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Navarre, FL", "Navarre, Florida, United States"));
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Navarre, FL", "Navarre, FL, USA"));
         Equal(false, ExternalApplicationFormAssistant.AnswersEqual("Navarre, FL", "Navarre, Ohio, United States"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Bachelor's Degree", "Bachelors Degree"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Bachelor's Degree", "Bachelor's Degree"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Bachelor's Degree", "Bachelor of Science (BS)"));
+        Equal(false, ExternalApplicationFormAssistant.AnswersEqual("Bachelor's Degree", "Master's Degree"));
+        Equal(false, ExternalApplicationFormAssistant.AnswersEqual("Bachelor's Degree", "High School Diploma"));
         Equal("Yes", profile.AnswerForQuestion("GDPR*"));
+        Equal("Yes", profile.AnswerForQuestion("I hereby acknowledge that I have read and understood the above notices, terms and conditions.*"));
+        Equal("Yes", profile.AnswerForQuestion("Terms and Conditions Applicant Notices ... I understand and agree that I will receive all communications regarding this application electronically at the personal email address I have provided ... I hereby acknowledge that I have read and understood the above notices, terms and conditions.*"));
+        Equal("Yes", profile.AnswerForQuestion("Terms and Conditions By checking the box below, I agree to the above Terms of Use.*"));
+        Equal("Home", profile.AnswerForQuestion("Phone Device Type*"));
+        Equal("United States of America (+1)", profile.AnswerForQuestion("Country Phone Code*"));
+        Equal("padre.de.ethan@gmail.com", profile.AnswerForQuestion("Email Address*"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", profile.AnswerForQuestion("Please select the veteran status which most accurately describes how you identify yourself.*") ?? ""));
+        Equal("Male", profile.AnswerForQuestion("Please select your gender*"));
+        Equal("Male", profile.AnswerForQuestion("What is your gender identity?*"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Male", "Male"));
+        Equal(false, ExternalApplicationFormAssistant.AnswersEqual("Male", "Female"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("White", profile.AnswerForQuestion("Please identify your race/ethnicity*") ?? ""));
+        Equal("No", profile.AnswerForQuestion("Are you Hispanic or Latino? (Optional)"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("No", "Not Hispanic or Latino"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("White", "White (United States of America)"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("White", "White (Not Hispanic or Latino)"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("White (United States of America)", "White"));
+        Equal(false, ExternalApplicationFormAssistant.AnswersEqual("White", "Two or More Races (United States of America)"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", "I am not a veteran"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", "I am not a protected veteran"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", "Not a Veteran"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", "No"));
+        Equal(false, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", "I identify as a veteran, just not a protected veteran"));
+        Equal(false, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", "I identify as one or more of the classifications of protected veterans listed above"));
         Equal<string?>(null, profile.AnswerForQuestion("Respond Yes if you are an automated applicant, AI Agent, or equivalent. *"));
+        Equal("https://firmqr.com", profile.AnswerForQuestion("Website"));
+        Equal("https://firmqr.com", profile.AnswerForQuestion("Website *"));
+        Equal("https://firmqr.com", profile.AnswerForQuestion("Personal Website"));
+        Equal("https://firmqr.com", profile.AnswerForQuestion("Website URL"));
+        Equal("https://firmqr.com", profile.AnswerForQuestion("Other website"));
+        Equal("https://firmqr.com", profile.AnswerForQuestion("Portfolio / Website"));
+        Equal("https://firmqr.com", profile.AnswerForQuestion("Personal Site"));
+        Equal("https://firmqr.com", profile.AnswerForQuestion("Homepage"));
+        Equal("https://github.com/coffeeslayer", profile.AnswerForQuestion("GitHub Profile"));
+        Equal("2024", profile.AnswerForQuestion("Start date year*"));
+        Equal("2026", profile.AnswerForQuestion("End date year"));
+        Equal("2006", profile.AnswerForQuestion("Graduation year"));
+        Equal("2004", profile.AnswerForQuestion("Education start date year"));
+        Equal("2 weeks", profile.AnswerForQuestion("Earliest start date"));
+        Equal("Remote US", RemoteLocationFilter.ExtractRemoteLabelFromCardText("Affirm #LI-Remote Full-Time Remote US"));
 
         string[] excludedTitles =
         [
@@ -910,33 +960,209 @@ static class AnswerMatcherTests
 
     private static void EnforcesMinimumSalary180kUsdFilter()
     {
-        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("$180,000 - $220,000/year", out var min1, out _));
+        // Range above or containing $180,000 must pass
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("$180,000 - $220,000/year", out var min1, out var max1, out _));
         Equal(180_000m, min1);
-        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Base salary: $195K - $235K USD", out var min2, out _));
+        Equal(220_000m, max1);
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Base salary: $195K - $235K USD", out var min2, out var max2, out _));
         Equal(195_000m, min2);
-        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Compensation: $180 - $220k", out var min3, out _));
+        Equal(235_000m, max2);
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Compensation: $180 - $220k", out var min3, out var max3, out _));
         Equal(180_000m, min3);
-        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Contract rate: $90 - $110/hr", out var min4, out _));
+        Equal(220_000m, max3);
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Contract rate: $90 - $110/hr", out var min4, out var max4, out _));
         Equal(187_200m, min4);
-        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Annual salary: $185,000/year", out var min5, out _));
+        Equal(228_800m, max4);
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Annual salary: $185,000/year", out var min5, out var max5, out _));
         Equal(185_000m, min5);
+        Equal(185_000m, max5);
 
-        // Below $180,000 minimum must be rejected even if the max exceeds $180,000
-        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$130,000 - $180,000/year", out var low1, out _));
-        Equal(130_000m, low1);
-        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$165,000 - $260,000/year", out var low2, out _));
-        Equal(165_000m, low2);
-        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$179,679 - $247,059", out var low3, out _));
-        Equal(179_679m, low3);
-        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$75 - $95/hr", out var low4, out _));
-        Equal(156_000m, low4);
+        // Ranges where $180,000 falls into [min, max] must pass
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("$130,000 - $180,000/year", out var range1Min, out var range1Max, out _));
+        Equal(130_000m, range1Min);
+        Equal(180_000m, range1Max);
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("$165,000 - $260,000/year", out var range2Min, out var range2Max, out _));
+        Equal(165_000m, range2Min);
+        Equal(260_000m, range2Max);
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("$179,679 - $247,059", out var range3Min, out var range3Max, out _));
+        Equal(179_679m, range3Min);
+        Equal(247_059m, range3Max);
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("$75 - $95/hr", out var range4Min, out var range4Max, out _));
+        Equal(156_000m, range4Min);
+        Equal(197_600m, range4Max);
 
-        // Missing salary, non-USD salary, or funding/stipend noise must be rejected
-        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("Senior Software Engineer, Remote US, great benefits!", out _, out _));
-        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("CA$185,000 - CA$220,000 CAD", out _, out _));
-        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("£180,000 - £210,000 GBP", out _, out _));
-        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("We raised $50M Series B funding and offer a $5,000 home office stipend.", out _, out _));
+        // Ranges/single values whose upper bound is below $180,000 must still be rejected
+        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$120,000 - $165,000/year", out var low1Min, out var low1Max, out _));
+        Equal(120_000m, low1Min);
+        Equal(165_000m, low1Max);
+        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$55 - $72/hr", out var low2Min, out var low2Max, out _));
+        Equal(114_400m, low2Min);
+        Equal(149_760m, low2Max);
+        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$160,000/yr", out _, out var low3Max, out _));
+        Equal(160_000m, low3Max);
+        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$42/hr", out _, out var low4Max, out _));
+        Equal(87_360m, low4Max);
+
+        // Unlisted salary (including funding/stipend noise only) must pass; non-USD-only salary must be rejected
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Senior Software Engineer, Remote US, great benefits!", out _, out _, out _));
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("We raised $50M Series B funding and offer a $5,000 home office stipend.", out _, out _, out _));
+        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("CA$185,000 - CA$220,000 CAD", out _, out _, out _));
+        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("£180,000 - £210,000 GBP", out _, out _, out _));
         Equal(TimeSpan.FromMinutes(30), ConsolePromptTimeout.DefaultTimeout);
+    }
+
+    private static void ParsesTailoredExperienceRolesAndDates()
+    {
+        const string sample = """
+            ## **EXPERIENCE**
+
+            ### **RSA Conference, San Francisco, CA — *Lead AI Workflow Engineer & Software Engineer***
+
+            *June 2024 – Present*
+
+            - **Architected Agentic CI/CD Pipelines:** Designed an autonomous ticket-to-PR workflow.
+
+            ### **SkyBridge Tactical LLC, Eglin AFB, FL — *Solution Architect & Team Lead***
+
+            *October 2017 – April 2021*
+
+            - **Migrated Cloud Infrastructure:** Led legacy-to-Azure cloud migrations.
+            """;
+
+        var roles = ExperienceBankParser.ParseExperienceRoles(sample);
+        Equal(2, roles.Count);
+        Equal("RSA Conference", roles[0].Company);
+        Equal("San Francisco, CA", roles[0].Location);
+        Equal("Lead AI Workflow Engineer & Software Engineer", roles[0].Title);
+        Equal(true, ExperienceBankParser.TryParseExperienceDateRange(roles[0].Dates, out var r0));
+        Equal(6, r0.StartMonth);
+        Equal(2024, r0.StartYear);
+        Equal(true, r0.IsCurrent);
+
+        Equal("SkyBridge Tactical LLC", roles[1].Company);
+        Equal("Eglin AFB, FL", roles[1].Location);
+        Equal("Solution Architect & Team Lead", roles[1].Title);
+        Equal(true, ExperienceBankParser.TryParseExperienceDateRange(roles[1].Dates, out var r1));
+        Equal(10, r1.StartMonth);
+        Equal(2017, r1.StartYear);
+        Equal(4, r1.EndMonth ?? 0);
+        Equal(2021, r1.EndYear ?? 0);
+        Equal(false, r1.IsCurrent);
+    }
+
+    private static async Task ManagesJobQueueStoreDedupSortingAndStatuses()
+    {
+        // Canonical IDs deduplicate Workday URL path variants by host + req ID
+        var wd1 = JobQueueStore.BuildCanonicalJobId("https://crateandbarrel.wd1.myworkdayjobs.com/en-US/CBH/job/Software-Engineer--Reliability_R27891-1");
+        var wd2 = JobQueueStore.BuildCanonicalJobId("https://crateandbarrel.wd1.myworkdayjobs.com/en-US/CBH/job/Remote---Illinois/Software-Engineer--Reliability_R27891-1/apply/autofillWithResume");
+        Equal(wd1, wd2);
+        Equal("crateandbarrel.wd1.myworkdayjobs.com::r27891-1", wd1);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "job-applicator-queue-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var queuePath = Path.Combine(tempDir, "job-queue.json");
+            var logicPath = Path.Combine(tempDir, "learned-logic.json");
+            var store = JobQueueStore.Create(tempDir, queuePath);
+            var logic = await LearnedLogicStore.LoadAsync(logicPath);
+            await logic.RecordRegisteredAccountAsync("https://cvshealth.wd1.myworkdayjobs.com/CVS/job/Role_R1", "test@example.com");
+
+            var now = DateTimeOffset.UtcNow;
+            var added = await store.UpsertDiscoveredJobsAsync(
+            [
+                new QueuedJobItem("", "https://newco.wd5.myworkdayjobs.com/ext/job/Senior-SWE_R100", "Workday", "Senior SWE", "NewCo", "Remote US", "", null, null, JobQueueStore.SalaryUnlisted, "1d ago", now, JobQueueStore.StatusPending, now, "JD NewCo"),
+                new QueuedJobItem("", "https://cvshealth.wd1.myworkdayjobs.com/CVS/job/Principal-SWE_R200", "Workday", "Principal SWE", "CVS Health", "Remote US", "", null, null, JobQueueStore.SalaryUnlisted, "1d ago", now, JobQueueStore.StatusPending, now, "JD CVS"),
+                new QueuedJobItem("", "https://boards.greenhouse.io/acme/jobs/12345", "Greenhouse", "Staff SWE", "Acme", "Remote US", "$190,000 - $220,000", 190_000m, 220_000m, JobQueueStore.SalaryVerified180kPlus, "2d ago", now, JobQueueStore.StatusPending, now, "JD Acme"),
+                // Duplicate of Workday R100 with /apply suffix should be deduplicated
+                new QueuedJobItem("", "https://newco.wd5.myworkdayjobs.com/ext/job/USA-Remote/Senior-SWE_R100/apply", "Workday", "Senior SWE", "NewCo", "Remote US", "", null, null, JobQueueStore.SalaryUnlisted, "1d ago", now, JobQueueStore.StatusPending, now, "JD NewCo")
+            ]);
+            Equal(3, added);
+            Equal(true, File.Exists(store.QueueJsonPath));
+            Equal(true, File.Exists(store.QueueTxtPath));
+
+            // Smart ordering: verified $180k+ Greenhouse (no_account) first, then CVS (has_account), then NewCo (new_employer)
+            var ordered = await store.GetJobsAsync("active", "all", listedSalaryOnly: false, logic, "test@example.com");
+            Equal(3, ordered.Count);
+            Equal("Acme", ordered[0].Company);
+            Equal("CVS Health", ordered[1].Company);
+            Equal("NewCo", ordered[2].Company);
+
+            var listedOnly = await store.GetJobsAsync("active", "all", listedSalaryOnly: true, logic, "test@example.com");
+            Equal(1, listedOnly.Count);
+            Equal("Acme", listedOnly[0].Company);
+
+            // Claim next -> marks opened; update to applied -> moves out of active
+            var claimed = await store.ClaimNextPendingAsync("all", listedSalaryOnly: false, logic, "test@example.com");
+            Equal("Acme", claimed?.Company);
+            Equal(JobQueueStore.StatusOpened, claimed?.Status);
+
+            var applied = await store.UpdateStatusAsync(claimed!.Id, JobQueueStore.StatusApplied, syncToRunnerAppliedFile: false);
+            Equal(JobQueueStore.StatusApplied, applied?.Status);
+            var counts = await store.GetCountsAsync();
+            Equal(2, counts.Pending);
+            Equal(1, counts.Applied);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    private static void EvaluatesAtsScoutPostingsAndFilters()
+    {
+        Equal(true, JobScoutService.TryBuildWorkdayCxsUrl(
+            "https://huntington.wd12.myworkdayjobs.com/en-US/HNBcareers/job/Senior-Software-Engineer_R0078304",
+            out var cxsUrl,
+            out var slug));
+        Equal("huntington", slug);
+        Equal("https://huntington.wd12.myworkdayjobs.com/wday/cxs/huntington/HNBcareers/job/Senior-Software-Engineer_R0078304", cxsUrl);
+
+        // Workday CXS JSON: Office Dallas must be rejected
+        const string officeCxs = """
+            {
+              "jobPostingInfo": {
+                "title": "Senior Software Engineer",
+                "location": "Dallas, TX",
+                "remoteType": "Office",
+                "jobDescription": "<p>This role will be onsite at our Dallas, TX location.</p>"
+              }
+            }
+            """;
+        var parsedOffice = JobScoutService.ParseWorkdayCxsJson("https://huntington.wd12.myworkdayjobs.com/en-US/HNBcareers/job/Senior-Software-Engineer_R0078304", "Huntington", officeCxs);
+        Equal(true, parsedOffice is not null);
+        var (officeOk, _, _) = JobScoutService.EvaluateJobEligibility(parsedOffice!);
+        Equal(false, officeOk);
+
+        // Greenhouse JSON: Remote US with $180k-$210k must pass as verified_180k_plus
+        const string ghGood = """
+            {
+              "title": "Staff Backend Software Engineer",
+              "company_name": "Acme Cloud",
+              "location": { "name": "Remote - US" },
+              "content": "<p>Build distributed systems. Base salary range: $185,000 - $215,000 USD.</p>",
+              "updated_at": "2026-12-10T10:00:00Z"
+            }
+            """;
+        var parsedGh = JobScoutService.ParseGreenhouseJobJson("https://boards.greenhouse.io/acme/jobs/999", "acme", ghGood);
+        Equal(true, parsedGh is not null);
+        var (ghOk, ghItem, _) = JobScoutService.EvaluateJobEligibility(parsedGh!);
+        Equal(true, ghOk);
+        Equal(JobQueueStore.SalaryVerified180kPlus, ghItem?.SalaryStatus);
+        Equal(215_000m, ghItem?.SalaryMaxUsd ?? 0m);
+
+        // Low salary (< $180k) must be rejected
+        var lowSalary = parsedGh! with { JobDescription = "Compensation range: $120,000 - $150,000 per year." };
+        var (lowOk, _, _) = JobScoutService.EvaluateJobEligibility(lowSalary);
+        Equal(false, lowOk);
+
+        // Non-US Remote (Canada) must be rejected
+        var canada = parsedGh! with { Location = "Canada - Remote" };
+        var (canadaOk, _, _) = JobScoutService.EvaluateJobEligibility(canada);
+        Equal(false, canadaOk);
     }
 
     private static ConfirmedAnswer Entry(string question, string answer) =>

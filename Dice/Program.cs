@@ -579,17 +579,6 @@ internal static class Program
             Console.WriteLine($"Found {visibleApplyActions.Count} Apply buttons for {job.Url}; using the first one.");
         }
 
-        var jobPageText = await NoTimeoutPlaywright.SafeGetBodyTextAsync(page);
-        if (!MinimumSalaryFilter.MeetsMinimumSalary(jobPageText, out var verifiedMinSalary, out var verifiedSalarySnippet))
-        {
-            var reason = verifiedMinSalary > 0
-                ? $"{verifiedSalarySnippet} (min ${verifiedMinSalary:N0})"
-                : "no USD salary listed";
-            Console.WriteLine($"Skipping Dice listing without >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0} minimum salary ({reason}): {job.Title}");
-            return false;
-        }
-        Console.WriteLine($"Verified minimum salary >= ${MinimumSalaryFilter.MinimumAnnualSalaryUsd:N0}: {verifiedSalarySnippet} (min ${verifiedMinSalary:N0})");
-
         TailoredResumeArtifact? tailoredResume = null;
         if (resumeTailor is not null)
         {
@@ -791,7 +780,7 @@ internal static class Program
             return false;
         }
 
-        Console.WriteLine("Complete the step in Chrome, then press Enter here to continue (auto-skips after 30 minutes; Ctrl+C cancels).");
+        Console.WriteLine("Complete the step in Chrome, then type C or press Enter to continue filling out the application (type S to skip; auto-skips after 30 minutes; Ctrl+C cancels).");
         using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var readTask = ConsolePromptTimeout.ReadLineAsync(ConsolePromptTimeout.DefaultTimeout, pollCts.Token);
         while (!readTask.IsCompleted && !page.IsClosed)
@@ -807,6 +796,12 @@ internal static class Program
 
         if (readTask.IsCompletedSuccessfully)
         {
+            var entered = (readTask.Result.Value ?? "").Trim();
+            if (entered.Equals("S", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("Skipping this Dice job posting.");
+                return true;
+            }
             return readTask.Result.TimedOut;
         }
         return false;
