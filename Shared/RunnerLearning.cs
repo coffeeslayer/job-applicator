@@ -10,7 +10,8 @@ public static class ExcludedJobTitleFilter
         @"data|scientists?|databases?|advisors?|interns?|android|ios|grads?|tooling|" +
         @"machine\s+learning|security|threats?|response|ops|directors?|managers?|" +
         @"designers?|strategy|junior|quality|assurance|qa|legal|researchers?|" +
-        @"dev\s*ops|growth|cad|python|aws|games?|head" +
+        @"dev\s*ops|growth|cad|python|aws|games?|head|mechanical|electrical|civil|" +
+        @"recruiters?|recruiting|talent\s+acquisition|sales|account\s+executive|marketing|finance|accounting|human\s+resources|customer\s+success" +
         @")\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -149,6 +150,12 @@ public static class MinimumSalaryFilter
         @"\b(?:base\s+salary|salary|compensation|pay|starting\s+at|up\s+to|minimum\s+of|from)\b[^$\r\n]{0,35}(?<![A-Za-z0-9])(?<prefix>(?:CA|AU|NZ|SG|HK|US|USD)\s*)?\$\s*(?<val>\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(?<suffix>[kKmM])?\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // Matches ranges written without a leading '$' sign, e.g. BuiltIn's "140K-170K Annually" or "140,000 - 170,000 USD".
+    private static readonly Regex DollarlessAnnualRangePattern = new(
+        @"(?<![A-Za-z0-9$])(?<minK>\d{2,3}(?:\.\d+)?)\s*[kK]\s*(?:[-–—]|to)\s*(?<maxK>\d{2,3}(?:\.\d+)?)\s*[kK](?:\s*(?:/\s*(?:yr|year|annum)|per\s+year|annually|annual|usd))?\b|" +
+        @"(?<![A-Za-z0-9$])(?<minFull>\d{2,3},\d{3})\s*(?:[-–—]|to)\s*(?<maxFull>\d{2,3},\d{3})\s*(?:/\s*(?:yr|year|annum)|per\s+year|annually|annual|usd)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     public static bool MeetsMinimumSalary(string? text, out decimal maxSalaryUsd, out string matchedSnippet) =>
         MeetsMinimumSalary(text, out _, out maxSalaryUsd, out matchedSnippet);
 
@@ -282,6 +289,39 @@ public static class MinimumSalaryFilter
             {
                 candidates.Add((lowAnnualFromHourly, highAnnualFromHourly, Regex.Replace(m.Value, @"\s+", " ").Trim()));
             }
+        }
+
+        foreach (Match m in DollarlessAnnualRangePattern.Matches(fullText))
+        {
+            if (IsNonUsdContext(fullText, m.Index, m.Length) || IsNoiseContext(fullText, m.Index, m.Length))
+            {
+                continue;
+            }
+
+            decimal low, high;
+            if (m.Groups["minK"].Success)
+            {
+                if (!TryParseScaledAmount(m.Groups["minK"].Value, "k", out low) ||
+                    !TryParseScaledAmount(m.Groups["maxK"].Value, "k", out high))
+                {
+                    continue;
+                }
+            }
+            else
+            {
+                if (!TryParseScaledAmount(m.Groups["minFull"].Value, "", out low) ||
+                    !TryParseScaledAmount(m.Groups["maxFull"].Value, "", out high))
+                {
+                    continue;
+                }
+            }
+
+            if (low < 30_000m || high > 2_000_000m || high < low)
+            {
+                continue;
+            }
+
+            candidates.Add((low, high, Regex.Replace(m.Value, @"\s+", " ").Trim()));
         }
 
         if (candidates.Count == 0)

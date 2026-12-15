@@ -13,5 +13,6 @@
     <Compile Include="..\Shared\PersonalProfile.cs" Link="PersonalProfile.cs" />
     <Compile Include="..\Shared\RunnerLearning.cs" Link="RunnerLearning.cs" />
     <Compile Include="..\Shared\ResumeTailor.cs" Link="ResumeTailor.cs" />
+    <Compile Include="..\Shared\JobQueueStore.cs" Link="JobQueueStore.cs" />
   </ItemGroup>
 </Project>

@@ -849,13 +849,17 @@ static class AnswerMatcherTests
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Mobile", "Cell"));
         Equal("United States of America (+1)", profile.AnswerForQuestion("Country Phone Code*"));
         Equal("padre.de.ethan@gmail.com", profile.AnswerForQuestion("Email Address*"));
-        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", profile.AnswerForQuestion("Please select the veteran status which most accurately describes how you identify yourself.*") ?? ""));
-        Equal("Male", profile.AnswerForQuestion("Please select your gender*"));
-        Equal("Male", profile.AnswerForQuestion("What is your gender identity?*"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I don't wish to answer", profile.AnswerForQuestion("Please select the veteran status which most accurately describes how you identify yourself.*") ?? ""));
+        Equal("I don't wish to answer", profile.AnswerForQuestion("Please select your gender*"));
+        Equal("I don't wish to answer", profile.AnswerForQuestion("What is your gender identity?*"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I don't wish to answer", "Decline to Specify"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I don't wish to answer", "Decline to Specify (United States of America)"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I don't wish to answer", "I do not wish to self-identify"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I don't wish to answer", "Prefer not to say"));
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Male", "Male"));
         Equal(false, ExternalApplicationFormAssistant.AnswersEqual("Male", "Female"));
-        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("White", profile.AnswerForQuestion("Please identify your race/ethnicity*") ?? ""));
-        Equal("No", profile.AnswerForQuestion("Are you Hispanic or Latino? (Optional)"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I don't wish to answer", profile.AnswerForQuestion("Please identify your race/ethnicity*") ?? ""));
+        Equal("I don't wish to answer", profile.AnswerForQuestion("Are you Hispanic or Latino? (Optional)"));
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("No", "Not Hispanic or Latino"));
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("White", "White (United States of America)"));
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("White", "White (Not Hispanic or Latino)"));
@@ -1005,6 +1009,15 @@ static class AnswerMatcherTests
         Equal(160_000m, low3Max);
         Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("$42/hr", out _, out var low4Max, out _));
         Equal(87_360m, low4Max);
+        // Dollarless annual ranges (e.g. BuiltIn "140K-170K Annually") must also be enforced
+        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("140K-170K Annually", out var low5Min, out var low5Max, out _));
+        Equal(140_000m, low5Min);
+        Equal(170_000m, low5Max);
+        Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("150K-185K Annually", out var ok5Min, out var ok5Max, out _));
+        Equal(150_000m, ok5Min);
+        Equal(185_000m, ok5Max);
+        Equal(false, MinimumSalaryFilter.MeetsMinimumSalary("140,000 - 170,000 USD", out _, out var low6Max, out _));
+        Equal(170_000m, low6Max);
 
         // Unlisted salary (including funding/stipend noise only) must pass; non-USD-only salary must be rejected
         Equal(true, MinimumSalaryFilter.MeetsMinimumSalary("Senior Software Engineer, Remote US, great benefits!", out _, out _, out _));
@@ -1166,6 +1179,78 @@ static class AnswerMatcherTests
         var canada = parsedGh! with { Location = "Canada - Remote" };
         var (canadaOk, _, _) = JobScoutService.EvaluateJobEligibility(canada);
         Equal(false, canadaOk);
+
+        // Non-US Remote in title/URL (e.g. UK) must be rejected even when location says plain "Remote"
+        var ukTitle = parsedGh! with
+        {
+            Url = "https://livenation.wd503.myworkdayjobs.com/en-US/TMExternalSite/job/Remote---United-Kingdom/Lead-Software-Engineer--Remote--United-Kingdom-_JR-92730-3",
+            Title = "Lead Software Engineer (Remote, United Kingdom)",
+            Location = "Remote"
+        };
+        var (ukOk, _, _) = JobScoutService.EvaluateJobEligibility(ukTitle);
+        Equal(false, ukOk);
+
+        // BuiltIn "Similar Jobs" footer salaries must be stripped so they never override this job's low salary
+        const string builtInPageText = "Optum\nSr Software Engineer - Remote\n92K-164K Annually\nBuild cloud software.\nSimilar Jobs\nStaff Engineer\n149K-255K Annually";
+        var stripped = JobScoutService.StripRelatedJobsSections(builtInPageText);
+        Equal(false, stripped.Contains("149K-255K"));
+        var optumLow = parsedGh! with { Platform = "BuiltIn", JobDescription = stripped };
+        var (optumOk, _, _) = JobScoutService.EvaluateJobEligibility(optumLow);
+        Equal(false, optumOk);
+
+        // LinkedIn runner must skip any Chrome Extension ATS/board URL or job already in job-queue.json
+        Equal(true, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://boards.greenhouse.io/acme/jobs/12345"));
+        Equal(true, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://jobs.ashbyhq.com/sanity/bb516339"));
+        Equal(true, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://jobs.lever.co/acme/abc-123"));
+        Equal(true, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://mckesson.wd3.myworkdayjobs.com/External_Careers/job/Remote/SWE_JR123"));
+        Equal(true, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://careers-dminc.icims.com/jobs/29070/lead/job"));
+        Equal(true, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://jobs.smartrecruiters.com/Mirantis/744000166"));
+        Equal(true, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://apply.workable.com/payabli/j/1572E1BCCD"));
+        Equal(true, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://ats.rippling.com/chess/jobs/674e805a"));
+        Equal(false, ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl("https://careers.customcompany.example/apply/999"));
+
+        var tempQueueDir = Path.Combine(Path.GetTempPath(), $"ja-ext-excl-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempQueueDir);
+        try
+        {
+            var tempQueueJson = Path.Combine(tempQueueDir, "job-queue.json");
+            File.WriteAllText(tempQueueJson, """
+                {
+                  "jobs": [
+                    {
+                      "id": "https://careers.customcompany.example/apply/777",
+                      "url": "https://careers.customcompany.example/apply/777",
+                      "platform": "Other",
+                      "title": "Staff Cloud Engineer",
+                      "company": "CustomCloud Inc",
+                      "status": "pending"
+                    }
+                  ]
+                }
+                """);
+            Equal(true, ChromeExtensionJobExclusion.ShouldSkipUsingQueueFile(
+                tempQueueJson,
+                "https://careers.customcompany.example/apply/777",
+                "Different Title",
+                "Different Co",
+                out _));
+            Equal(true, ChromeExtensionJobExclusion.ShouldSkipUsingQueueFile(
+                tempQueueJson,
+                externalUrl: null,
+                "Staff Cloud Engineer",
+                "Staff Cloud Engineer\nCustomCloud Inc\nRemote (United States)",
+                out _));
+            Equal(false, ChromeExtensionJobExclusion.ShouldSkipUsingQueueFile(
+                tempQueueJson,
+                "https://careers.otherco.example/apply/888",
+                "Principal .NET Engineer",
+                "Principal .NET Engineer\nOtherCo\nRemote",
+                out _));
+        }
+        finally
+        {
+            if (Directory.Exists(tempQueueDir)) Directory.Delete(tempQueueDir, recursive: true);
+        }
     }
 
     private static ConfirmedAnswer Entry(string question, string answer) =>

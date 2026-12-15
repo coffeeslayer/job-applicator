@@ -1,4 +1,148 @@
-# Job Applicator Queue — Updated 2026-12-15 12:19:38
+# Job Applicator Queue — Updated 2026-12-15 16:30:42
 # Pending / Opened US Remote Software Engineer jobs ($180k+ or unlisted salary)
-# [Workday] Lead Software Engineer (Remote, United Kingdom) — Livenation (Remote)
-https://livenation.wd503.myworkdayjobs.com/en-US/TMExternalSite/job/Remote---United-Kingdom/Lead-Software-Engineer--Remote--United-Kingdom-_JR-92730-3
+# [Ashby] Solutions Architect — Onebrief (United States (Remote) | USD $180000 - $220000)
+https://jobs.ashbyhq.com/onebrief/d244a8a0-5bb8-4432-bd6a-b75e77a8ccf6
+# [Ashby] Staff Solutions Architect, Digital Native — Temporal Technologies (United States (Remote) | USD $168000 - $220000)
+https://jobs.ashbyhq.com/temporal/2826eeb7-ea72-4115-914a-73bf7bd98142
+# [Ashby] Senior IT Systems Engineer — River (remote in the USA | $150,000 - $220,000)
+https://jobs.ashbyhq.com/river/0dff47b9-8677-4334-bf57-82461a6313b8
+# [Ashby] Senior Software Engineer - Full Stack — Hinge Health (San Francisco, California, US; US (Remote) | USD $158400 - $217000)
+https://jobs.ashbyhq.com/hinge-health/029922c4-a481-45b2-81f9-9c4dd76d3f1d
+# [Greenhouse] Regional Partner Solutions Architect, Central — Everpure (Remote, Indiana; Remote, Ohio | $175,500 — $214,830 USD)
+https://job-boards.greenhouse.io/purestorage/jobs/8448120
+# [Ashby] Lead Software Engineer, Payments & Banking — Gravie (United States of America (Remote) | USD $159000 - $212000)
+https://jobs.ashbyhq.com/gravie/a2fa9187-6715-4997-bd7c-d9467a2ec804
+# [Ashby] Senior Backend Engineer, Identity and Access Management — ClickUp (Canada; United States (Remote) | USD $160000 - $210000)
+https://jobs.ashbyhq.com/clickup/8164d7f3-e6e6-428c-ae41-ac3b642866f5
+# [Ashby] Sr Software Engineer - Playlist — Playlist (United States (Remote) | $151,275 to $210,000)
+https://jobs.ashbyhq.com/ff9aed0a-282f-436c-9e4b-9dfb235f822c/88a0ef0b-ad11-47a3-a645-40e383fe6bc8
+# [BuiltIn] Senior Software Engineer - Platform InfraSec | US | Remote - Grafana Labs — JOB (Remote | USD $ 167,000 - USD $209,000)
+https://builtin.com/job/senior-software-engineer-platform-infrasec-us-remote/12940364
+# [BuiltIn] Staff, Software Engineer (L4) - Twilio — JOB (Remote | 164K-205K Annually)
+https://builtin.com/job/staff-software-engineer-l4/12948003
+# [Ashby] Software Engineer — January (New York, New York, United States; United States (Remote) | USD $176500 - $204000)
+https://jobs.ashbyhq.com/january/b59cf668-da08-40ae-818c-99cbc810d13f
+# [Ashby] Sr. Software Engineer - Patient Experience — Rula (United States (Remote) | USD $166000 - $203000)
+https://jobs.ashbyhq.com/rula/846782b9-3eb9-4350-9dcf-d0363dc2cd67
+# [BuiltIn] Lead Full Stack Software Developer - Leidos — JOB (Remote | 111K-201K Annually)
+https://builtin.com/job/lead-full-stack-software-developer/13195824
+# [Rippling] Senior Full Stack AI Engineer — Clubessential Holdings Cjb (fully remote | $180,000 to $200,000 USD)
+https://ats.rippling.com/clubessential-holdings-cjb/jobs
+# [Workable] Senior C# Back-End Developer — Revive Media (United States (Remote) | $180,000 to $200,000)
+https://apply.workable.com/revive-media/j/22AC59A0CC
+# [Ashby] Staff Fullstack Software Engineer — Second Nature (United States (Remote) | USD $175000 - $195000)
+https://jobs.ashbyhq.com/second-nature/b66abae1-3983-4447-a865-60393a9013eb
+# [Lever] Senior Software Back End Engineer — Jobgether (US (remote) | $140,250–$189,750 annually)
+https://jobs.lever.co/jobgether/c6431465-5b4c-4948-82d5-b8940aa0fea9
+# [Greenhouse] Applied AI Engineer — Talkdesk (Remote - United States | $126,000 to $189,000)
+https://job-boards.greenhouse.io/talkdesk2/jobs/8400416
+# [Pinpoint] Technical Solutions Engineer — Coforma (Remote (select US states); North Bethesda, Maryland, US; United States | USD $174399.6 - $187006.8)
+https://coforma.pinpointhq.com/en/postings/49b9c6ea-15d4-4b94-878f-35cdbf4e2089
+# [Lever] Senior Software Engineer, Ads (Remote) — Iheartjane (Santa Cruz, California (remote) | USD $136000 - $185000)
+https://jobs.lever.co/iheartjane/f8b240e5-ccdb-4e65-a4ce-1179e15ce35c
+# [Ashby] Senior Solutions Architect, Scale — Temporal Technologies (United States (Remote) | USD $140000 - $183750)
+https://jobs.ashbyhq.com/temporal/251c4fdd-8bcc-4950-a814-4eff377592a8
+# [Greenhouse] Senior Site Reliability Engineer — Wikimedia Foundation (Remote | US$ 116,633 to US$ 181,243)
+https://job-boards.greenhouse.io/wikimedia/jobs/8397050
+# [Greenhouse] Staff Software Engineer — Ethos Life (Remote US | $156,000 - $275,000)
+https://job-boards.greenhouse.io/ethoslife/jobs/8906217002
+# [Ashby] Senior / Staff AI Engineer — Homebound (Santa Rosa, California, United States; United States (Remote) | USD $160000 - $220000)
+https://jobs.ashbyhq.com/homebound/b0761174-6a16-4b48-90f7-3782796eeaa1
+# [Workday] Senior Staff Software Engineer — SailPoint Technologies, Inc. (United States | $155,800 - $262,550)
+https://sailpoint.wd1.myworkdayjobs.com/en-US/SailPoint/job/Senior-Staff-Software-Engineer_R014491
+# [Workday] Full-stack Engineer 5, Shopping Tech — Capitalone (McLean, VA (US Remote) | $229,900 - $262,400)
+https://capitalone.wd12.myworkdayjobs.com/capital_one/job/mclean-va/full-stack-engineer-5--shopping-tech_r1007390-1
+# [Workday] Process Modeling Engineer — Y99000 General Electric Company (Remote | $175,000 - $225,000)
+https://geaerospace.wd5.myworkdayjobs.com/ge_externalsite/job/remote/process-modeling-engineer_r5044544-1
+# [Workday] Principal Specialist Solution Architect, App Platform — Red Hat, LLC (Remote US IL | salary range for this position is $211,650)
+https://redhat.wd5.myworkdayjobs.com/en-US/Jobs/job/Principal-Specialist-Solution-Architect--App-Platform_R-060178-2
+# [BuiltIn] Staff Backend Engineer, Unified Search and Query API - GitLab — JOB (Remote)
+https://builtin.com/job/staff-backend-engineer-unified-search-and-query-api/13065254
+# [BuiltIn] Senior Software Engineer - Remote - Med-Metrix — JOB (Remote)
+https://builtin.com/job/senior-software-engineer-remote/13346752
+# [BuiltIn] Software Developer - REMOTE - ELITEBRAIN — JOB (Remote)
+https://builtin.com/job/software-developer-remote/13223267
+# [BreezyHR] Senior Solutions Engineer — zerohash (NY, US; US (Remote))
+https://zero-hash.breezy.hr/p/361dde8c12df-senior-solutions-engineer
+# [BreezyHR] Senior Software Engineer — MoneyPhone (Bussum, NH, NL; NL (Remote))
+https://moneyphone.breezy.hr/p/8ff87449dcdd01-senior-software-engineer
+# [Rippling] Backend Engineer — Domaine Careers ()
+https://ats.rippling.com/domaine-careers/jobs/3ee466b1-609b-4943-9185-6d5e5f4f284b
+# [Workable] Remote Full Stack Developer — Turing Enterprise Inc (New York, New York, United States (Remote))
+https://apply.workable.com/turing-enterprise-inc/j/CD65C1CFDB
+# [Workable] Sr. Software Engineer (Full Stack) — Sago Group (Woodbridge Township, New Jersey, United States (Remote))
+https://apply.workable.com/sago-group/j/5311259DF3
+# [Workable] Software Engineer (Full Stack) — Usemate (United States (Remote))
+https://apply.workable.com/usemate/j/3F13BBF5B0
+# [SmartRecruiters] Cloud DataOps Engineer – Managed Services — Ollion (Fort Lauderdale, FL, United States (Remote))
+https://jobs.smartrecruiters.com/Ollion/744000165835080-cloud-dataops-engineer-managed-services
+# [SmartRecruiters] Site Reliability Engineer — Miratech (United States, US, United States (Remote))
+https://jobs.smartrecruiters.com/Miratech1/744000166640120-site-reliability-engineer
+# [SmartRecruiters] Associate Distinguished Engineer - SAP Solution Architect (Process-Manufacturing) — Nagarro (Remote, REMOTE, United States)
+https://jobs.smartrecruiters.com/Nagarro1/744000164902900-associate-distinguished-engineer-sap-solution-architect-process-manufacturing-
+# [SmartRecruiters] Solutions Architect — Endava (, (Remote))
+https://jobs.smartrecruiters.com/endava/744000167259459-solutions-architect
+# [SmartRecruiters] Full Stack Java Engineer — Miratech (US, US, United States (Remote))
+https://jobs.smartrecruiters.com/Miratech1/744000165815629-full-stack-java-engineer
+# [SmartRecruiters] Senior Software Engineer — Nemetschek SE2 (Pasadena, California, United States (Remote))
+https://jobs.smartrecruiters.com/NemetschekSE2/744000163542752-senior-software-engineer
+# [SmartRecruiters] Software Engineer, Backend (Go) — Mirantis (Raleigh, NC, United States (Remote))
+https://jobs.smartrecruiters.com/Mirantis/744000162186029-software-engineer-backend-go-
+# [Lever] Senior Full Stack Software Engineer — Jobgether (US (remote))
+https://jobs.lever.co/jobgether/7a1d12a2-f861-49c6-b636-a434995216c5
+# [Lever] Senior Backend Engineer — Teamsnap (Remote)
+https://jobs.lever.co/teamsnap/c64f4d2c-8147-4f50-bd82-9182fdbca94e
+# [Lever] Senior Solutions Engineer — Snaplogic (United States (remote))
+https://jobs.lever.co/snaplogic/bff31334-0cec-4fc4-8eeb-4d49a116615f
+# [Ashby] AI Kernel Engineer (Customer Facing) — quadric (United States (Remote))
+https://jobs.ashbyhq.com/quadric/1d2b0717-058b-4da9-bb92-46ad9aed7561
+# [Ashby] Senior AI Engineer — Reflow (California, United States; United States (Remote))
+https://jobs.ashbyhq.com/reflow/93f13445-4562-405c-a6f7-565d534ec14f
+# [Ashby] Solutions Architect — Demandbase (United States (Remote))
+https://jobs.ashbyhq.com/demandbase/302ae47f-5961-47ae-a54f-a7f2cc936576
+# [Ashby] Solution Architect — Orderful (San Francisco, CA, United States; United States (Remote))
+https://jobs.ashbyhq.com/orderful/4411c135-573e-4df4-b63a-7f857d7d421f
+# [Ashby] Presales & Solutions Architect — MyWave Limited (Dallas, Texas, United States; United States (Remote))
+https://jobs.ashbyhq.com/mywave/46705be7-d571-435d-9b37-fe0f586fc217
+# [Ashby] Technical Support Engineer - NAMER — Ashby (United States; Canada (Remote))
+https://jobs.ashbyhq.com/Ashby/c7ba0874-6528-4abe-9aa5-75389b994c91
+# [Ashby] Full Stack Engineer — Doit (United States, United States, United States; United States (Remote))
+https://jobs.ashbyhq.com/doit/d9d0e3d9-e6a2-47a3-8816-3dc104860451
+# [Ashby] Senior Principal Software Engineer — AIA Contract Documents (United States (Remote))
+https://jobs.ashbyhq.com/acd/d0c54bb5-a08c-40ac-80cc-c2c9970b9534
+# [Ashby] Staff Software Engineer, Transformations — Protege (United States (Remote))
+https://jobs.ashbyhq.com/protege/24f1880c-d28b-402c-817b-96cb44fbad33
+# [Greenhouse] Intermediate Backend Engineer — GitLab (Remote, Canada; Remote, United States)
+https://job-boards.greenhouse.io/gitlab/jobs/8952867002
+# [Dayforce] Sr. Web Platform Engineer (100% Remote) — Clearcaptions ()
+https://jobs.dayforcehcm.com/clearcaptions/candidateportal/jobs/10457
+# [Dayforce] Lead Clinical Software Engineer | Remote | AirStrip — NANT ()
+https://jobs.dayforcehcm.com/nant/candidateportal/jobs/1423
+# [UKG] Product Engineer, Agentic Business Operating System — FOR1029FREF (remote)
+https://recruiting2.ultipro.com/FOR1029FREF/JobBoard/64ac66bb-52b9-46df-9a34-49db2308f2fe/OpportunityDetail?opportunityId=8ec53e51-985f-46c2-8515-984b6336d994
+# [Workday] AI Platform Engineer - Careers at Gogo — GOGO (Remote - United States)
+https://gogo.wd503.myworkdayjobs.com/careers/job/remote---united-states/ai-platform-engineer_r4294-1
+# [Workday] AI Engineer — BCBST BlueCross BlueShield of Tennessee, Inc. (USA, TN, Chattanooga, Remote)
+https://bcbst.wd1.myworkdayjobs.com/external/job/usa-tn-chattanooga-remote/ai-engineer_r-51999
+# [Workday] AI Engineer- Applied AI - Guidewire Careers — Guidewire (remote)
+https://guidewire.wd5.myworkdayjobs.com/en-US/external/job/AI-Engineer--Applied-AI_JR_15449
+# [Workday] Solutions Architect (Mid- to Senior-Level) — Modaxo Traffic Management USA Inc. (Remote, United States)
+https://modaxo.wd3.myworkdayjobs.com/en-US/Trellint/job/Solutions-Architect--Mid--to-Senior-Level-_R58022
+# [Workday] Distinguished Solutions Architect — Empower Retirement, LLC (Nationwide Remote (Remote - Nationwide))
+https://empower.wd12.myworkdayjobs.com/empower/job/nationwide-remote/distinguished-solutions-architect_r0064074
+# [Workday] GCP Cloud Practice Engineer III - Immediate joiner (Remote) — Rackspace India Private Limited (IND-Work from Home-Remote)
+https://rackspace.wd1.myworkdayjobs.com/en-US/External/job/GCP-Cloud-Practice-Engineer-III---Immediate-joiner--Remote-_R-24134
+# [Workday] IT Software Engineer — Nelnet Business Solutions (Remote)
+https://nelnet.wd1.myworkdayjobs.com/mynelnet/job/remote/it-software-engineer_r23515
+# [Workday] Senior Software Engineer - Backend Cloud — Highmark Health (PA, Working at Home - Pennsylvania (MD, Working at Home - Maryland, WA, Working at Home - Washington, NC, Working at Home - N Carolina, LA, Working at Home - Louisiana) (Remote))
+https://highmarkhealth.wd1.myworkdayjobs.com/en-US/highmark/job/Senior-Software-Engineer---Backend-Cloud_J289828
+# [Workday] Full Stack Engineer - Senior/Lead - Office of the CEO — Salesforce (remote)
+https://salesforce.wd12.myworkdayjobs.com/en-US/External_Career_Site/job/Full-Stack-Engineer---Senior-Lead---Office-of-the-CEO_JR359437-1
+# [Workday] Lead Software Engineer- Agentic Cyber Operations & Platforms — Allstate Insurance Co. (US - Remote (Fully Remote Location Specific))
+https://allstate.wd5.myworkdayjobs.com/en-US/allstate_careers/job/Lead-Software-Engineer--Agentic-Cyber-Operations---Platforms_R37059
+# [Workday] Principal Software Engineer — Cspire Telapex (Remote)
+https://cspire-telapex.wd12.myworkdayjobs.com/en-US/external-careers/job/Ridgeland-MS/Principal-Software-Engineer_R0001371
+# [Workday] Software Engineer III — Computer Services, Inc. (Remote, USA)
+https://csiweb.wd1.myworkdayjobs.com/en-US/CSI_Careers/job/Software-Engineer-III_R-100786
+# [Workday] Software Engineer II - Storefront Services Team — Bigcommerce (remote)
+https://bigcommerce.wd12.myworkdayjobs.com/commerce/job/united-states---remote/software-engineer-ii---storefront-services-team_jr102931

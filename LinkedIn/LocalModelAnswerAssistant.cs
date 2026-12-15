@@ -2043,18 +2043,31 @@ public static class ExternalApplicationFormAssistant
             return true;
         }
 
-        var isDeclineAnswer = normalizedAnswer.Contains("don t wish") ||
-                              normalizedAnswer.Contains("do not wish") ||
-                              normalizedAnswer.Contains("decline") ||
-                              normalizedAnswer.Contains("prefer not") ||
-                              normalizedAnswer.Contains("choose not");
-        var isDeclineOption = normalizedOption.Contains("don t wish") ||
-                              normalizedOption.Contains("do not wish") ||
-                              normalizedOption.Contains("decline") ||
-                              normalizedOption.Contains("prefer not") ||
-                              normalizedOption.Contains("choose not") ||
-                              normalizedOption.Contains("not wish to") ||
-                              normalizedOption.Contains("do not provide");
+        var isDeclineAnswer = normalizedAnswerNoApostrophe.Contains("dont wish", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("do not wish", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("dont want", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("do not want", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("decline", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("prefer not", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("rather not", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("choose not", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("do not disclose", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("do not provide", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe.Contains("undisclosed", StringComparison.Ordinal) ||
+                              normalizedAnswerNoApostrophe == "opt out";
+        var isDeclineOption = normalizedOptionNoApostrophe.Contains("dont wish", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("do not wish", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("dont want", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("do not want", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("decline", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("prefer not", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("rather not", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("choose not", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("not wish to", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("do not disclose", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("do not provide", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe.Contains("undisclosed", StringComparison.Ordinal) ||
+                              normalizedOptionNoApostrophe == "opt out";
         if (isDeclineAnswer && isDeclineOption)
         {
             return true;

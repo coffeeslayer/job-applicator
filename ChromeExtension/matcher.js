@@ -173,12 +173,14 @@
       certifications: read("Professional certifications"),
       salary: read("Salary expectations") || "$180,000",
       clearanceLevel: read("Security clearance level") || "Top Secret",
-      veteranStatus: read("Veteran Status") || "I am not a Veteran",
-      race: read("Race/Ethnicity") || "White (Not Hispanic or Latino)",
-      gender: read("Gender") || "Male",
-      pronouns: read("Pronouns") || "He/Him",
+      veteranStatus: read("Veteran Status") || "I don't wish to answer",
+      race: read("Race/Ethnicity") || "I don't wish to answer",
+      gender: read("Gender") || "I don't wish to answer",
+      pronouns: read("Pronouns") || "I don't wish to answer",
       sexualOrientation: read("Sexual orientation") || "I don't wish to answer",
       disabilityStatus: read("Disability status") || "I don't wish to answer",
+      hispanicLatino: read("Hispanic/Latino") || "I don't wish to answer",
+      transgender: read("Transgender identity") || "I don't wish to answer",
       referralSource: read("Referral source", "How did you learn about") || "LinkedIn",
       areaOfExpertise: read("Area of Expertise") || "Engineering-Software",
       currentEmployer: read("Current or most recent employer", "Current employer", "Company name") || "RSAC",
@@ -229,13 +231,14 @@
     }
 
     if (fieldMeta.type === "checkbox") {
-      if (/\b(?:opt out|do not wish to self identify|unsubscribe|do not contact)\b/.test(n)) {
+      if (/\b(?:opt out|unsubscribe|do not contact)\b/.test(n)) {
         return null;
       }
       if (!fieldMeta.required && /\b(?:eu|eea|uk|european union|united kingdom)\s+resident\b/.test(n)) {
         return null;
       }
       if (
+        /\b(?:i do not want to answer|i do not wish to answer|i don t wish to answer|i do not wish to self identify|decline to self identify|decline to specify)\b/.test(n) ||
         /\b(?:signature|handwritten signature|privacy|policy|terms|conditions|consent|agree|accept|acknowledge|certify|jury waiver|at will|truthful|gdpr|data protection|background check|drug)\b/.test(n) ||
         idName.includes("accept gdpr") ||
         idName.includes("gdpr consent") ||
@@ -246,9 +249,15 @@
       }
     }
 
+    // Company-agnostic Interview Recording / AI Notetaker consent -> always Yes
+    if (/\b(?:interview recording|recording consent|ai notetaker|record and transcribe|consent to be recorded|audio or video recording)\b/.test(n) &&
+        !/^(?:opt out|do not record|decline)\b/.test(n)) {
+      return "Yes";
+    }
+
     if (
-      /\b(?:i hereby acknowledge|i certify that|at will|truthful|true complete and accurate|acknowledge that i have read|jury waiver|drug screen|drug test|background check|perform the essential|perform the duties|with or without accommodation|use of ai|use artificial intelligence|artificial intelligence ai|automated decision|withdraw your consent|applicant privacy notice|candidate privacy notice|privacy notice|consent to the use)\b/.test(n) &&
-      !/\b(?:opt out|do not consent|decline)\b/.test(n)
+      /\b(?:i have read and agree|i hereby acknowledge|i certify that|at will|truthful|true complete and accurate|acknowledge that i have read|jury waiver|drug screen|drug test|background check|perform the essential|perform the duties|with or without accommodation|use of ai|use artificial intelligence|artificial intelligence ai|automated decision|withdraw your consent|applicant privacy notice|applicant privacy policy|candidate privacy notice|privacy notice|consent to the use)\b/.test(n) &&
+      !/^(?:opt out|do not consent|decline)\b/.test(n)
     ) {
       return "Yes";
     }
@@ -266,6 +275,25 @@
       if (/\byear\b/.test(n) || idName.endsWith("year")) return String(twoWeeks.getFullYear());
       if (fieldMeta.type === "date") return formatYYYYMMDD(twoWeeks);
       return formatMMDDYYYY(twoWeeks);
+    }
+
+    // 4b. Current date (sign-off / Form CC-305 Disability / Signature Date / Today's Date)
+    if (
+      (n === "date" || /^(?:today s date|todays date|current date|date signed|signature date|date of signature|sign date)$/.test(n)) &&
+      !idName.includes("birth") &&
+      !idName.includes("education") &&
+      !idName.includes("experience") &&
+      !idName.includes("start") &&
+      !idName.includes("end")
+    ) {
+      const today = new Date();
+      if (fieldMeta.type === "date") return formatYYYYMMDD(today);
+      return formatMMDDYYYY(today);
+    }
+
+    // Optional internal Employee ID (e.g. Form CC-305 "Employee ID (if applicable)") -> leave blank
+    if (/\bemployee\s*id\b/.test(n) || idName.includes("employeeid")) {
+      return null;
     }
 
     if (/\b(?:notice period)\b/.test(n)) return "2 weeks";
@@ -355,10 +383,20 @@
       return "Central Standard Time";
     }
 
-    // 7. Links
+    // 7. Links & Open Source / Technical Stack / Interview Accommodations
+    if (/\b(?:open source|oss|public repos?|code samples?)\b/.test(n) && /\b(?:link|links|share|url|project|projects|contribution|contributions|repo|own)\b/.test(n)) {
+      return "https://github.com/coffeeslayer/job-applicator";
+    }
     if (/\blinkedin\b/.test(n)) return profile.linkedIn;
     if (/\bgithub\b/.test(n)) return profile.github;
     if (/\b(?:website|portfolio|personal site)\b/.test(n)) return profile.website;
+    if (/\b(?:primary programming language|main programming language|preferred programming language|programming language and or framework)\b/.test(n) &&
+        !fieldMeta.isYesNo && !/^(?:is|are|do|does)\b/.test(n)) {
+      return ".Net, TypeScript";
+    }
+    if (/\b(?:adjustments?|accommodations?)\b/.test(n) && /\b(?:interview|hiring|assist you|accessible|inclusive)\b/.test(n)) {
+      return "None";
+    }
 
     // 8. Referral / Source
     if (/\b(?:how did you hear|how did you learn|source|referred by|hear about this role|hear about us)\b/.test(n) && !/\b(?:name|email|phone)\b/.test(n)) {
@@ -376,7 +414,13 @@
     if (/\b(?:18 years|at least 18|over 18|18 or older|legal age to work|age of majority)\b/.test(n)) return "Yes";
     if (/\b(?:work permit|if not 18)\b/.test(n)) return "Not Applicable";
     if (/\b(?:opt|optional practical training)\b/.test(n)) return "N/A";
+    // IMPORTANT: Check "authorized/eligible to work ... WITHOUT visa sponsorship/EAD" BEFORE generic sponsorship -> No!
+    if (/\b(?:authorized to work|legally authorized|eligible to work|legally permitted to work|right to work|unrestricted.*work)\b/.test(n) &&
+        /\bwithout\b/.test(n)) {
+      return "Yes";
+    }
     if (/\b(?:sponsorship|visa transfer|h 1b|immigration sponsorship|immigration support|require employer support|require.*support.*work)\b/.test(n)) return "No";
+    if (/\b(?:located|based|reside|residing|live|living)\s+in\s+(?:the\s+)?(?:us|u s|usa|united states)\b/.test(n)) return "Yes";
     if (/\b(?:authorized to work|legally authorized|eligible to work|legally permitted to work|right to work|u s citizen|us citizen|u s person|us person|citizenship status|proof of u s citizenship|work authorization)\b/.test(n)) {
       if (/\bcitizenship status\b/.test(n) || idName.includes("visastatus")) return "US Citizen";
       return "Yes";
@@ -405,13 +449,13 @@
     }
 
     // 11. Prior employment, Relatives, Non-compete, Gov/Military, Separation, Background
-    if (/\b(?:non ?compet\w*|non ?solicit\w*|non ?disclos\w*|non ?interference|fair competition|restrictive covenant|restriction on your activities|employment obligations|bound by.*agreement|conflict of interest)\b/.test(n)) return "No";
+    if (/\b(?:non ?compet\w*|non ?solicit\w*|non ?disclos\w*|non ?interference|fair competition|restrictive covenant|restriction on your activities|post employment restriction\w*|employment agreements?|employment obligations|subject to.*agreement|bound by.*agreement|conflict of interest|client partner or competitor|competitor of)\b/.test(n)) return "No";
     if (/\b(?:involuntarily separated|resigned in lieu|terminated for cause|debarred|excluded from.*(?:federal|healthcare|medicare|medicaid)|oig)\b/.test(n)) return "No";
     if (/\b(?:if yes please provide|if yes list names|if yes to the previous|if no please put|if no please answer)\b/.test(n)) return "not applicable";
     if (/\b(?:written discipline|not meeting minimum expectations)\b/.test(n)) return "N/A Not a current Team Member";
     if (/\b(?:government entity|government agency|government employer|employed by a government|employed by any.*government|federal state or local|executive branch|government employee|military personnel|federal government employee|public sector)\b/.test(n)) return "No";
     if (!/\b(?:referred by|related to|relative|family member|i currently work here)\b/.test(n) &&
-        (/\b(?:previously worked|worked previously|ever worked|worked at|worked for|ever been employed|previously employed|previously been employed|currently employed|current employee|former employee|rehire)\b/.test(n) ||
+        (/\b(?:previously worked|worked previously|ever worked|worked at|worked for|consulted for|ever been employed|previously employed|previously been employed|currently employed|current employee|former employee|rehire)\b/.test(n) ||
          /\b(?:current|former|ex|prior|previous)\b(?:\s+\w+){0,12}\s+\b(?:employee|employees|contractor|worker|intern|associate|team member)\b/.test(n))) return "No";
     if (/\b(?:relatives?|family members?|related to|personal relationship)\b/.test(n) ||
         /\b(?:close friends?|household)\b.*\b(?:employed|work(?:ing)?\s+(?:at|for))\b/.test(n)) return "No";
@@ -447,11 +491,15 @@
       return "15";
     }
 
-    // 14. EEO (Gender, Race, Hispanic, Veteran, Disability, Pronouns, Sexual Orientation)
+    // 14. EEO (Gender, Race, Hispanic, Veteran, Disability, Pronouns, Sexual Orientation, Transgender) -> always Decline
     if (/\b(?:sexual orientation)\b/.test(n)) return profile.sexualOrientation;
+    if (/\b(?:transgender)\b/.test(n)) return profile.transgender;
     if (/\b(?:pronouns)\b/.test(n)) return profile.pronouns;
-    if (/\b(?:hispanic|latino)\b/.test(n) && !/\brace\b/.test(n)) return "No";
-    if (/\b(?:race|ethnicity)\b/.test(n) || idName.includes("race")) return profile.race;
+    if (/\b(?:hispanic|latino)\b/.test(n) && !/\brace\b/.test(n)) {
+      if (fieldMeta.isYesNo) return "No";
+      return profile.hispanicLatino;
+    }
+    if (/\b(?:race|ethnicity)\b/.test(n) || idName.includes("race") || idName.includes("ethnicity")) return profile.race;
     if (/\b(?:gender|sex)\b/.test(n) && !/\b(?:transgender|sexual orientation)\b/.test(n)) return profile.gender;
     if (/\b(?:veteran)\b/.test(n) || idName.includes("veteran")) return profile.veteranStatus;
     if (/\b(?:disability)\b/.test(n) || idName.includes("disability")) return profile.disabilityStatus;
@@ -507,9 +555,14 @@
     const oNoApos = normalizeNoApostrophe(optionText);
     if (a === o || aNoApos === oNoApos) return true;
 
-    // Yes / Agree / Consent
-    if ((a === "yes" || a === "agree" || a === "true") &&
-        (o === "yes" || o.startsWith("yes ") || o === "i agree" || o === "agree" || o === "i confirm" || o === "i consent" || o.startsWith("i consent "))) {
+    // Yes / Agree / Consent / Acknowledge / Accept
+    if ((a === "yes" || a === "agree" || a === "true" || a === "acknowledge") &&
+        (o === "yes" || o.startsWith("yes ") ||
+         o === "i agree" || o === "agree" || o.startsWith("i agree ") ||
+         o === "i confirm" || o === "confirm" || o.startsWith("i confirm ") ||
+         o === "i consent" || o === "consent" || o.startsWith("i consent ") ||
+         o === "i acknowledge" || o === "acknowledge" || o === "acknowledged" || o.startsWith("i acknowledge ") || o.startsWith("acknowledge ") ||
+         o === "i accept" || o === "accept" || o.startsWith("i accept "))) {
       return true;
     }
 
@@ -580,14 +633,23 @@
 
     // Decline / Prefer not to answer / Opt Out (use apostrophe-stripped text so "don't" matches "dont")
     const isDeclineText = (txt) =>
-      txt.includes("dont wish to answer") ||
-      txt.includes("do not wish to answer") ||
-      txt.includes("do not want to answer") ||
-      txt.includes("dont want to answer") ||
-      txt.includes("prefer not to") ||
+      txt.includes("dont wish") ||
+      txt.includes("do not wish") ||
+      txt.includes("do not want") ||
+      txt.includes("dont want") ||
+      txt.includes("not wish to") ||
+      txt.includes("wish not to") ||
+      txt.includes("prefer not") ||
+      txt.includes("rather not") ||
       txt.includes("decline") ||
-      txt.includes("choose not to") ||
-      txt === "opt out";
+      txt.includes("choose not") ||
+      txt.includes("do not disclose") ||
+      txt.includes("dont disclose") ||
+      txt.includes("do not provide") ||
+      txt.includes("undisclosed") ||
+      txt.includes("not disclosed") ||
+      txt === "opt out" ||
+      txt === "no response";
     if (isDeclineText(aNoApos) && isDeclineText(oNoApos)) {
       return true;
     }

@@ -308,13 +308,26 @@ public sealed record PersonalProfile(
         // so long legal disclosures that mention "email address", "phone", "state", etc. always answer Yes.
         if (Regex.IsMatch(
                 normalized,
-                @"\b(?:i\s+(?:hereby\s+)?acknowledge\s+that\s+i\s+have\s+read|i\s+(?:hereby\s+)?(?:acknowledge|agree|certify|confirm)\s+(?:and\s+(?:agree|understand)\s+)?(?:to\s+)?(?:the\s+)?(?:above|these|this)|by\s+checking\s+(?:the\s+|this\s+)?box|checking\s+the\s+checkbox\s+above\s+is\s+equivalent\s+to\s+a\s+handwritten\s+signature|terms\s+and\s+conditions|terms\s+of\s+use|privacy\s+policy\s+and\s+terms|applicant\s+privacy\s+notice|candidate\s+privacy\s+notice|use\s+artificial\s+intelligence|use\s+of\s+ai|withdraw\s+your\s+consent|applicant\s+(?:notices|acknowledgements?)|electronic\s+acknowledgements?|please\s+review\s+and\s+acknowledge|read\s+and\s+understood\s+the\s+above)\b",
+                @"\b(?:i\s+have\s+read\s+and\s+agree|i\s+(?:hereby\s+)?acknowledge\s+that\s+i\s+have\s+read|i\s+(?:hereby\s+)?(?:acknowledge|agree|certify|confirm)\s+(?:and\s+(?:agree|understand)\s+)?(?:to\s+)?(?:the\s+)?(?:above|these|this)|by\s+checking\s+(?:the\s+|this\s+)?box|checking\s+the\s+checkbox\s+above\s+is\s+equivalent\s+to\s+a\s+handwritten\s+signature|terms\s+and\s+conditions|terms\s+of\s+use|privacy\s+policy\s+and\s+terms|applicant\s+privacy\s+(?:notice|policy)|candidate\s+privacy\s+(?:notice|policy)|interview\s+recording|recording\s+consent|ai\s+notetaker|record\s+and\s+transcribe|use\s+artificial\s+intelligence|use\s+of\s+ai|withdraw\s+your\s+consent|applicant\s+(?:notices|acknowledgements?)|electronic\s+acknowledgements?|please\s+review\s+and\s+acknowledge|read\s+and\s+understood\s+the\s+above)\b",
                 RegexOptions.IgnoreCase) &&
             !Regex.IsMatch(normalized, @"^\s*(?:electronic\s+)?signature\s*$", RegexOptions.IgnoreCase) &&
             !normalized.StartsWith("what is your", StringComparison.OrdinalIgnoreCase) &&
             !normalized.StartsWith("enter your", StringComparison.OrdinalIgnoreCase))
         {
             return PrivacyConsent ?? ApplicationCertification ?? "Yes";
+        }
+        if (normalized.Equals("date", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("today s date", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("todays date", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("current date", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("date signed", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Equals("signature date", StringComparison.OrdinalIgnoreCase))
+        {
+            return DateTime.Now.ToString("MM/dd/yyyy");
+        }
+        if (normalized.Contains("employee id", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
         }
         if (normalized.Equals("email", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("email address", StringComparison.OrdinalIgnoreCase) ||
@@ -454,6 +467,29 @@ public sealed record PersonalProfile(
             normalized.Contains("certifications do you currently hold", StringComparison.OrdinalIgnoreCase))
         {
             return ProfessionalCertifications;
+        }
+        if (normalized.Contains("open source", StringComparison.OrdinalIgnoreCase) &&
+            (normalized.Contains("link", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("project", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("contribution", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "https://github.com/coffeeslayer/job-applicator";
+        }
+        if ((normalized.Contains("primary programming language", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("main programming language", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("programming language and or framework", StringComparison.OrdinalIgnoreCase)) &&
+            !normalized.StartsWith("is ", StringComparison.OrdinalIgnoreCase) &&
+            !normalized.StartsWith("are ", StringComparison.OrdinalIgnoreCase))
+        {
+            return ".Net, TypeScript";
+        }
+        if ((normalized.Contains("adjustment", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("accommodation", StringComparison.OrdinalIgnoreCase)) &&
+            (normalized.Contains("interview", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("hiring", StringComparison.OrdinalIgnoreCase) ||
+             normalized.Contains("accessible", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "None";
         }
         if (normalized.Contains("github", StringComparison.OrdinalIgnoreCase))
         {
@@ -796,6 +832,8 @@ public sealed record PersonalProfile(
             normalized.Contains("non interference", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("fair competition", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("restriction on your activities", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("post employment restriction", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("employment agreement", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("restrictive covenant", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("other agreement", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("restrict your employment", StringComparison.OrdinalIgnoreCase) ||
@@ -832,7 +870,7 @@ public sealed record PersonalProfile(
         if (normalized.Contains("veteran", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("military service", StringComparison.OrdinalIgnoreCase))
         {
-            return VeteranStatus ?? "I am not a veteran";
+            return VeteranStatus ?? "I don't wish to answer";
         }
         if (normalized.Contains("served in the u s armed forces", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("employed by any u s federal", StringComparison.OrdinalIgnoreCase) ||
@@ -937,18 +975,18 @@ public sealed record PersonalProfile(
         }
         if (normalized.Contains("transgender", StringComparison.OrdinalIgnoreCase))
         {
-            return TransgenderIdentity;
+            return TransgenderIdentity ?? "I don't wish to answer";
         }
         if (normalized.Contains("disability", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("chronic condition", StringComparison.OrdinalIgnoreCase))
         {
-            return Disability;
+            return Disability ?? "I don't wish to answer";
         }
         if ((normalized.Contains("hispanic", StringComparison.OrdinalIgnoreCase) ||
              normalized.Contains("latino", StringComparison.OrdinalIgnoreCase)) &&
             !normalized.Contains("race", StringComparison.OrdinalIgnoreCase))
         {
-            return HispanicOrLatino ?? "No";
+            return HispanicOrLatino ?? "I don't wish to answer";
         }
         if ((normalized.Contains("certify", StringComparison.OrdinalIgnoreCase) &&
              (normalized.Contains("answers", StringComparison.OrdinalIgnoreCase) ||
@@ -1000,12 +1038,12 @@ public sealed record PersonalProfile(
         }
         if (normalized.Contains("pronoun", StringComparison.OrdinalIgnoreCase))
         {
-            return Pronouns;
+            return Pronouns ?? "I don't wish to answer";
         }
         if (normalized.Contains("veteran", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("military service", StringComparison.OrdinalIgnoreCase))
         {
-            return VeteranStatus ?? "I am not a veteran";
+            return VeteranStatus ?? "I don't wish to answer";
         }
         if (normalized.Contains("active member", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("active duty", StringComparison.OrdinalIgnoreCase))
@@ -1015,12 +1053,12 @@ public sealed record PersonalProfile(
         if (ContainsWord(normalized, "race") ||
             normalized.Contains("ethnicity", StringComparison.OrdinalIgnoreCase))
         {
-            return Race ?? "White";
+            return Race ?? "I don't wish to answer";
         }
         if (normalized.Contains("gender", StringComparison.OrdinalIgnoreCase) ||
             ContainsWord(normalized, "sex"))
         {
-            return Gender ?? "Male";
+            return Gender ?? "I don't wish to answer";
         }
         if (normalized.Contains("salary", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("compensation", StringComparison.OrdinalIgnoreCase) ||

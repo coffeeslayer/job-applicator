@@ -7,7 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\LinkedInJobSearch.csproj" />
-    <Compile Include="..\..\Shared\JobQueueStore.cs" Link="JobQueueStore.cs" />
     <Compile Include="..\..\Shared\JobScoutService.cs" Link="JobScoutService.cs" />
   </ItemGroup>
 </Project>

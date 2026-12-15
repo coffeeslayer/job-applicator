@@ -135,6 +135,28 @@ public sealed class JobQueueStore
             return $"{uri.Scheme}://{host}{path}".ToLowerInvariant();
         }
 
+        // SmartRecruiters: company + posting id
+        if (host.Contains("smartrecruiters.com", StringComparison.OrdinalIgnoreCase))
+        {
+            var srMatch = Regex.Match(path, @"^/([^/]+)/([A-Za-z0-9\-]+)", RegexOptions.IgnoreCase);
+            if (srMatch.Success)
+            {
+                return $"smartrecruiters::{srMatch.Groups[1].Value.ToLowerInvariant()}::{srMatch.Groups[2].Value.Split('-')[0].ToLowerInvariant()}";
+            }
+        }
+
+        // Workable: company + shortcode
+        if (host.Contains("workable.com", StringComparison.OrdinalIgnoreCase))
+        {
+            var wkMatch = Regex.Match(path, @"^/([^/]+)/j/([A-Za-z0-9]+)", RegexOptions.IgnoreCase);
+            if (wkMatch.Success)
+            {
+                return $"workable::{wkMatch.Groups[1].Value.ToLowerInvariant()}::{wkMatch.Groups[2].Value.ToLowerInvariant()}";
+            }
+        }
+
+        // Rippling / BambooHR / Jobvite / Breezy / Recruitee / JazzHR / Pinpoint: strip /apply suffix
+        path = Regex.Replace(path, @"/(?:apply|application)/?$", "", RegexOptions.IgnoreCase);
         return $"{uri.Scheme}://{host}{path}".ToLowerInvariant();
     }
 
@@ -162,7 +184,10 @@ public sealed class JobQueueStore
             path = Regex.Replace(path, @"/(?:login|candidate)(?:/.*)?$", "/job", RegexOptions.IgnoreCase);
             return $"{uri.Scheme}://{host}{path}";
         }
-        if (host.Contains("lever.co", StringComparison.OrdinalIgnoreCase))
+        if (host.Contains("lever.co", StringComparison.OrdinalIgnoreCase) ||
+            host.Contains("workable.com", StringComparison.OrdinalIgnoreCase) ||
+            host.Contains("smartrecruiters.com", StringComparison.OrdinalIgnoreCase) ||
+            host.Contains("rippling.com", StringComparison.OrdinalIgnoreCase))
         {
             path = Regex.Replace(path, @"/apply/?$", "", RegexOptions.IgnoreCase);
             return $"{uri.Scheme}://{host}{path}";
@@ -171,6 +196,18 @@ public sealed class JobQueueStore
         {
             path = Regex.Replace(path, @"/application/?$", "", RegexOptions.IgnoreCase);
             return $"{uri.Scheme}://{host}{path}";
+        }
+        // Preserve query string for Taleo / Paylocity / Paycom / BrassRing / UKG where job ID lives in query params
+        if (!string.IsNullOrWhiteSpace(uri.Query) &&
+            (host.Contains("taleo.net", StringComparison.OrdinalIgnoreCase) ||
+             host.Contains("paylocity.com", StringComparison.OrdinalIgnoreCase) ||
+             host.Contains("paycomonline.net", StringComparison.OrdinalIgnoreCase) ||
+             host.Contains("brassring.com", StringComparison.OrdinalIgnoreCase) ||
+             host.Contains("ultipro.com", StringComparison.OrdinalIgnoreCase) ||
+             host.Contains("ukg.net", StringComparison.OrdinalIgnoreCase) ||
+             host.Contains("dayforcehcm.com", StringComparison.OrdinalIgnoreCase)))
+        {
+            return $"{uri.Scheme}://{host}{path}{uri.Query}";
         }
 
         return $"{uri.Scheme}://{host}{path}";
@@ -182,18 +219,50 @@ public sealed class JobQueueStore
         {
             return "Other";
         }
-        if (url.Contains("myworkdayjobs.com", StringComparison.OrdinalIgnoreCase)) return "Workday";
+        if (url.Contains("myworkdayjobs.com", StringComparison.OrdinalIgnoreCase) || url.Contains("workday.com", StringComparison.OrdinalIgnoreCase)) return "Workday";
         if (url.Contains("icims.com", StringComparison.OrdinalIgnoreCase)) return "Icims";
         if (url.Contains("greenhouse.io", StringComparison.OrdinalIgnoreCase)) return "Greenhouse";
         if (url.Contains("ashbyhq.com", StringComparison.OrdinalIgnoreCase)) return "Ashby";
         if (url.Contains("lever.co", StringComparison.OrdinalIgnoreCase)) return "Lever";
+        if (url.Contains("smartrecruiters.com", StringComparison.OrdinalIgnoreCase)) return "SmartRecruiters";
+        if (url.Contains("workable.com", StringComparison.OrdinalIgnoreCase)) return "Workable";
+        if (url.Contains("rippling.com", StringComparison.OrdinalIgnoreCase)) return "Rippling";
+        if (url.Contains("bamboohr.com", StringComparison.OrdinalIgnoreCase)) return "BambooHR";
+        if (url.Contains("jobvite.com", StringComparison.OrdinalIgnoreCase)) return "Jobvite";
+        if (url.Contains("breezy.hr", StringComparison.OrdinalIgnoreCase)) return "BreezyHR";
+        if (url.Contains("recruitee.com", StringComparison.OrdinalIgnoreCase)) return "Recruitee";
+        if (url.Contains("applytojob.com", StringComparison.OrdinalIgnoreCase) || url.Contains("jazzhr.com", StringComparison.OrdinalIgnoreCase)) return "JazzHR";
+        if (url.Contains("pinpointhq.com", StringComparison.OrdinalIgnoreCase)) return "Pinpoint";
+        if (url.Contains("paylocity.com", StringComparison.OrdinalIgnoreCase)) return "Paylocity";
+        if (url.Contains("paycomonline.net", StringComparison.OrdinalIgnoreCase)) return "Paycom";
+        if (url.Contains("ultipro.com", StringComparison.OrdinalIgnoreCase) || url.Contains("ukg.net", StringComparison.OrdinalIgnoreCase)) return "UKG";
+        if (url.Contains("dayforcehcm.com", StringComparison.OrdinalIgnoreCase)) return "Dayforce";
+        if (url.Contains("successfactors.com", StringComparison.OrdinalIgnoreCase)) return "SuccessFactors";
+        if (url.Contains("taleo.net", StringComparison.OrdinalIgnoreCase)) return "Taleo";
+        if (url.Contains("avature.net", StringComparison.OrdinalIgnoreCase)) return "Avature";
+        if (url.Contains("brassring.com", StringComparison.OrdinalIgnoreCase)) return "BrassRing";
+        if (url.Contains("workatastartup.com", StringComparison.OrdinalIgnoreCase)) return "WorkAtAStartup";
+        if (url.Contains("builtin.com", StringComparison.OrdinalIgnoreCase)) return "BuiltIn";
+        if (url.Contains("dice.com", StringComparison.OrdinalIgnoreCase)) return "Dice";
+        if (url.Contains("ziprecruiter.com", StringComparison.OrdinalIgnoreCase)) return "ZipRecruiter";
+        if (url.Contains("remotesource.com", StringComparison.OrdinalIgnoreCase)) return "RemoteSource";
         return "Other";
     }
 
     public static bool IsNoAccountPlatform(string? platform) =>
         string.Equals(platform, "Greenhouse", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(platform, "Ashby", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(platform, "Lever", StringComparison.OrdinalIgnoreCase);
+        string.Equals(platform, "Lever", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "SmartRecruiters", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "Workable", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "Rippling", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "BambooHR", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "Jobvite", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "BreezyHR", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "Recruitee", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "JazzHR", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "Pinpoint", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(platform, "BuiltIn", StringComparison.OrdinalIgnoreCase);
 
     public async Task<HashSet<string>> LoadAllKnownAppliedIdsAsync(bool includeExternalRunners = true)
     {
@@ -647,4 +716,180 @@ public sealed class JobQueueStore
         {
         }
     }
+}
+
+public static class ChromeExtensionJobExclusion
+{
+    // Exact set of ATS & job-board domains managed by the Chrome Extension and Background Job Scout.
+    private static readonly Regex ChromeExtensionPortalPattern = new(
+        @"(?:icims\.com|myworkdayjobs\.com|workday\.com|greenhouse\.io|ashbyhq\.com|lever\.co|dropbox\.jobs|smartrecruiters\.com|workable\.com|bamboohr\.com|jobvite\.com|rippling\.com|taleo\.net|successfactors\.com|ultipro\.com|ukg\.net|dayforcehcm\.com|paylocity\.com|paycomonline\.net|brassring\.com|avature\.net|breezy\.hr|recruitee\.com|jazzhr\.com|applytojob\.com|pinpointhq\.com|workatastartup\.com|builtin\.com|ziprecruiter\.com|remotesource\.com)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly JsonSerializerOptions ReadOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    private static readonly object CacheLock = new();
+    private static string? cachedPath;
+    private static DateTime cachedWriteUtc;
+    private static HashSet<string> cachedIds = new(StringComparer.OrdinalIgnoreCase);
+    private static List<(string NormTitle, string NormCompany, string RawTitle, string RawCompany, string Status)> cachedEntries = [];
+
+    public static bool IsChromeExtensionPlatformUrl(string? url) =>
+        !string.IsNullOrWhiteSpace(url) && ChromeExtensionPortalPattern.IsMatch(url);
+
+    public static string? ResolveQueueJsonPath(string? startDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(startDirectory))
+        {
+            return null;
+        }
+        var dir = new DirectoryInfo(startDirectory);
+        for (var depth = 0; depth < 4 && dir is not null; depth++, dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "job-queue.json");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    public static bool ShouldSkipForChromeExtension(
+        string? startDirectory,
+        string? externalUrl,
+        string? title,
+        string? companyOrCardText,
+        out string reason)
+    {
+        if (IsChromeExtensionPlatformUrl(externalUrl))
+        {
+            var platform = JobQueueStore.DetectPlatformFromUrl(externalUrl);
+            reason = $"Chrome Extension platform ({platform})";
+            return true;
+        }
+
+        var queuePath = ResolveQueueJsonPath(startDirectory);
+        if (queuePath is null)
+        {
+            reason = "";
+            return false;
+        }
+
+        return ShouldSkipUsingQueueFile(queuePath, externalUrl, title, companyOrCardText, out reason);
+    }
+
+    public static bool ShouldSkipUsingQueueFile(
+        string queueJsonPath,
+        string? externalUrl,
+        string? title,
+        string? companyOrCardText,
+        out string reason)
+    {
+        if (IsChromeExtensionPlatformUrl(externalUrl))
+        {
+            var platform = JobQueueStore.DetectPlatformFromUrl(externalUrl);
+            reason = $"Chrome Extension platform ({platform})";
+            return true;
+        }
+
+        var (ids, entries) = LoadQueueSnapshot(queueJsonPath);
+
+        if (!string.IsNullOrWhiteSpace(externalUrl))
+        {
+            var canonicalId = JobQueueStore.BuildCanonicalJobId(externalUrl);
+            if (!string.IsNullOrWhiteSpace(canonicalId) && ids.Contains(canonicalId))
+            {
+                reason = $"already tracked in Chrome Extension job-queue.json ({canonicalId})";
+                return true;
+            }
+        }
+
+        var normTitle = NormalizeForMatch(title);
+        var normContext = NormalizeForMatch(companyOrCardText);
+        if (normTitle.Length >= 6 && normContext.Length >= 2)
+        {
+            foreach (var entry in entries)
+            {
+                if (entry.NormTitle.Length < 6 || entry.NormCompany.Length < 2)
+                {
+                    continue;
+                }
+                var companyMatches = normContext.Contains(entry.NormCompany, StringComparison.Ordinal) ||
+                                     entry.NormCompany.Contains(normContext, StringComparison.Ordinal);
+                if (!companyMatches)
+                {
+                    continue;
+                }
+                if (normTitle == entry.NormTitle ||
+                    (entry.NormTitle.Length >= 10 && normTitle.Contains(entry.NormTitle, StringComparison.Ordinal)) ||
+                    (normTitle.Length >= 10 && entry.NormTitle.Contains(normTitle, StringComparison.Ordinal)))
+                {
+                    reason = $"already in Chrome Extension queue ({entry.RawTitle} @ {entry.RawCompany} [{entry.Status}])";
+                    return true;
+                }
+            }
+        }
+
+        reason = "";
+        return false;
+    }
+
+    private static (HashSet<string> Ids, List<(string NormTitle, string NormCompany, string RawTitle, string RawCompany, string Status)> Entries) LoadQueueSnapshot(string queueJsonPath)
+    {
+        lock (CacheLock)
+        {
+            if (!File.Exists(queueJsonPath))
+            {
+                return (new HashSet<string>(StringComparer.OrdinalIgnoreCase), []);
+            }
+
+            var writeUtc = File.GetLastWriteTimeUtc(queueJsonPath);
+            if (string.Equals(cachedPath, queueJsonPath, StringComparison.OrdinalIgnoreCase) && writeUtc == cachedWriteUtc)
+            {
+                return (cachedIds, cachedEntries);
+            }
+
+            try
+            {
+                var json = File.ReadAllText(queueJsonPath);
+                var data = JsonSerializer.Deserialize<JobQueueFileData>(json, ReadOptions);
+                var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var entries = new List<(string, string, string, string, string)>();
+                if (data?.Jobs is not null)
+                {
+                    foreach (var job in data.Jobs)
+                    {
+                        if (!string.IsNullOrWhiteSpace(job.Id)) ids.Add(job.Id);
+                        if (!string.IsNullOrWhiteSpace(job.Url))
+                        {
+                            var id = JobQueueStore.BuildCanonicalJobId(job.Url);
+                            if (!string.IsNullOrWhiteSpace(id)) ids.Add(id);
+                        }
+                        var nt = NormalizeForMatch(job.Title);
+                        var nc = NormalizeForMatch(job.Company);
+                        if (nt.Length >= 6 && nc.Length >= 2)
+                        {
+                            entries.Add((nt, nc, job.Title, job.Company, job.Status));
+                        }
+                    }
+                }
+                cachedPath = queueJsonPath;
+                cachedWriteUtc = writeUtc;
+                cachedIds = ids;
+                cachedEntries = entries;
+            }
+            catch (Exception ex) when (ex is JsonException or IOException)
+            {
+                return (cachedIds, cachedEntries);
+            }
+
+            return (cachedIds, cachedEntries);
+        }
+    }
+
+    private static string NormalizeForMatch(string? text) =>
+        Regex.Replace(text ?? "", @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
 }

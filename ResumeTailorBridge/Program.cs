@@ -55,7 +55,7 @@ if (scoutOnce)
     Console.WriteLine($" URL list file   : {queueStore.QueueTxtPath}");
     Console.WriteLine("============================================================");
     var result = await scoutService.RunScoutPassAsync(
-        tbs: "qdr:d14",
+        tbs: "qdr:m",
         onlyPlatforms: scoutOnlyPlatforms.Count > 0 ? scoutOnlyPlatforms : null,
         cancellationToken: cts.Token);
     Console.WriteLine(string.IsNullOrWhiteSpace(result.LastError)
@@ -106,7 +106,7 @@ if (!disableAutoScout && scoutIntervalMinutes > 0 && SearchEngineFallbackHelper.
             await Task.Delay(TimeSpan.FromSeconds(2), cts.Token);
             while (!cts.Token.IsCancellationRequested)
             {
-                await scoutService.RunScoutPassAsync("qdr:d14", null, cts.Token);
+                await scoutService.RunScoutPassAsync("qdr:m", null, cts.Token);
                 await Task.Delay(TimeSpan.FromMinutes(scoutIntervalMinutes), cts.Token);
             }
         }
@@ -298,7 +298,7 @@ async Task HandleRequestAsync(HttpListenerContext ctx, CancellationToken cancell
             var current = scoutService.GetStatus();
             if (!current.IsRunning)
             {
-                var tbs = string.IsNullOrWhiteSpace(input.Tbs) ? "qdr:d14" : input.Tbs!.Trim();
+                var tbs = string.IsNullOrWhiteSpace(input.Tbs) ? "qdr:m" : input.Tbs!.Trim();
                 _ = Task.Run(() => scoutService.RunScoutPassAsync(tbs, input.Platforms, cts.Token), cts.Token);
             }
 

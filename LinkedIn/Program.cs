@@ -440,6 +440,11 @@ internal static class Program
                     Console.WriteLine($"Skipping excluded employer/listing: {title} ({jobId ?? "ID pending"})");
                     continue;
                 }
+                if (ChromeExtensionJobExclusion.ShouldSkipForChromeExtension(projectRoot, externalUrl: null, title, cardText, out var extCardSkipReason))
+                {
+                    Console.WriteLine($"Skipping listing handled by Chrome Extension ({extCardSkipReason}): {title} ({jobId ?? "ID pending"})");
+                    continue;
+                }
 
                 await DismissStaleLinkedInDialogsAsync(page);
                 if (!page.Url.Contains("/jobs/search", StringComparison.OrdinalIgnoreCase))
@@ -586,7 +591,12 @@ internal static class Program
                 {
                     if (ShouldSkipApplicationUrl(externalApplyLinks[0].Destination.AbsoluteUri))
                     {
-                        Console.WriteLine($"  Skipping excluded application URL: {externalApplyLinks[0].Destination}");
+                        Console.WriteLine($"  Skipping excluded/Chrome Extension application URL: {externalApplyLinks[0].Destination}");
+                        continue;
+                    }
+                    if (ChromeExtensionJobExclusion.ShouldSkipForChromeExtension(projectRoot, externalApplyLinks[0].Destination.AbsoluteUri, title, cardText, out var extLinkSkipReason))
+                    {
+                        Console.WriteLine($"  Skipping job handled by Chrome Extension ({extLinkSkipReason}): {externalApplyLinks[0].Destination}");
                         continue;
                     }
                     var (jdText, company) = resumeTailor is null
@@ -628,7 +638,13 @@ internal static class Program
                         await applyButton.GetAttributeAsync("href"));
                     if (destination is not null && ShouldSkipApplicationUrl(destination.AbsoluteUri))
                     {
-                        Console.WriteLine($"  Skipping excluded application URL: {destination}");
+                        Console.WriteLine($"  Skipping excluded/Chrome Extension application URL: {destination}");
+                        continue;
+                    }
+                    if (destination is not null &&
+                        ChromeExtensionJobExclusion.ShouldSkipForChromeExtension(projectRoot, destination.AbsoluteUri, title, cardText, out var extBtnSkipReason))
+                    {
+                        Console.WriteLine($"  Skipping job handled by Chrome Extension ({extBtnSkipReason}): {destination}");
                         continue;
                     }
                     var (jdText, company) = destination is not null && resumeTailor is not null
@@ -944,7 +960,12 @@ internal static class Program
             await externalPage.WaitForTimeoutAsync(900);
             if (ShouldSkipApplicationUrl(externalPage.Url))
             {
-                Console.WriteLine($"  Skipping excluded application URL: {externalPage.Url}");
+                Console.WriteLine($"  Skipping excluded/Chrome Extension application URL: {externalPage.Url}");
+                return !sourcePage.IsClosed;
+            }
+            if (ChromeExtensionJobExclusion.ShouldSkipForChromeExtension(projectRoot, externalPage.Url, jobTitle, company, out var extOpenSkipReason))
+            {
+                Console.WriteLine($"  Skipping job handled by Chrome Extension ({extOpenSkipReason}): {externalPage.Url}");
                 return !sourcePage.IsClosed;
             }
             if (externalPage.Url.Contains("myworkdayjobs", StringComparison.OrdinalIgnoreCase))
@@ -955,7 +976,12 @@ internal static class Program
             await AcceptCookieBannerAsync(externalPage);
             if (ShouldSkipApplicationUrl(externalPage.Url))
             {
-                Console.WriteLine($"  Skipping excluded application URL after redirect: {externalPage.Url}");
+                Console.WriteLine($"  Skipping excluded/Chrome Extension application URL after redirect: {externalPage.Url}");
+                return !sourcePage.IsClosed;
+            }
+            if (ChromeExtensionJobExclusion.ShouldSkipForChromeExtension(projectRoot, externalPage.Url, jobTitle, company, out var extRedirectSkipReason))
+            {
+                Console.WriteLine($"  Skipping job handled by Chrome Extension after redirect ({extRedirectSkipReason}): {externalPage.Url}");
                 return !sourcePage.IsClosed;
             }
             if (externalPage.Url.Contains("myworkdayjobs", StringComparison.OrdinalIgnoreCase))
@@ -3185,7 +3211,8 @@ internal static class Program
         return ids;
     }
 
-    private static bool ShouldSkipApplicationUrl(string url) => SkippedApplicationUrl.IsMatch(url);
+    private static bool ShouldSkipApplicationUrl(string url) =>
+        SkippedApplicationUrl.IsMatch(url) || ChromeExtensionJobExclusion.IsChromeExtensionPlatformUrl(url);
 
     private static async Task SaveListingIdsAsync(string path, HashSet<string> appliedJobs)
     {

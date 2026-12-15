@@ -42,8 +42,16 @@ public sealed class JobScoutService
         @"\b(?:us|usa|u\.s\.a?\.?|united\s+states|remote\s*[-–—]\s*us|remote\s+us|us\s+remote|alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming|district\s+of\s+columbia|,\s*(?:AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC)\b)\b",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    private static readonly Regex SoftwareRoleTitlePattern = new(
+        @"\b(?:engineer\w*|developer\w*|architect\w*|programmer\w*|swe|sde|sre|software|full[\s-]?stack|back[\s-]?end|front[\s-]?end|platform|agentic|\.net|c#)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
     private static readonly Regex JobClosedPattern = new(
-        @"job\s+(?:is\s+)?no\s+longer\s+available|position\s+has\s+been\s+filled|the\s+page\s+you\s+are\s+looking\s+for\s+doesn'?t\s+exist|this\s+job\s+posting\s+has\s+expired|job\s+not\s+found|posting\s+(?:is\s+)?closed|no\s+longer\s+accepting\s+applications",
+        @"job\s+(?:is\s+)?no\s+longer\s+(?:available|open|active)|this\s+job\s+(?:was|has\s+been)\s+removed|job\s+(?:was|has\s+been)\s+removed|position\s+has\s+been\s+filled|the\s+page\s+you\s+are\s+looking\s+for\s+doesn'?t\s+exist|this\s+job\s+posting\s+has\s+expired|job\s+not\s+found|posting\s+(?:is\s+)?closed|no\s+longer\s+accepting\s+applications",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex RelatedJobsHeadingPattern = new(
+        @"^(?:similar\s+jobs|related\s+jobs|recommended\s+jobs|more\s+jobs(?:\s+(?:at|from|like)\b.*)?|other\s+jobs(?:\s+(?:at|from)\b.*)?|jobs\s+you\s+may\s+like|people\s+also\s+viewed|trending\s+jobs|featured\s+jobs|explore\s+more\s+jobs|browse\s+similar\s+jobs)$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex ExplicitNonRemoteHeaderPattern = new(
@@ -62,35 +70,166 @@ public sealed class JobScoutService
     [
         new("Greenhouse", "greenhouse.io",
         [
-            "site:boards.greenhouse.io \"Software Engineer\" \"Remote\"",
-            "site:job-boards.greenhouse.io \"Software Engineer\" \"Remote\"",
-            "site:job-boards.greenhouse.io \"Senior Software Engineer\" \"Remote\"",
-            "site:job-boards.greenhouse.io \"Staff Software Engineer\" \"Remote\""
-        ], MaxPagesPerQuery: 2),
+            "site:boards.greenhouse.io \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:job-boards.greenhouse.io \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:job-boards.greenhouse.io \"Senior Software Engineer\" \"Remote\" \"United States\"",
+            "site:job-boards.greenhouse.io \"Staff Software Engineer\" \"Remote\"",
+            "site:job-boards.greenhouse.io \"Principal Software Engineer\" \"Remote\"",
+            "site:job-boards.greenhouse.io \"Lead Software Engineer\" \"Remote\"",
+            "site:job-boards.greenhouse.io \"Full Stack\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:job-boards.greenhouse.io \"Backend\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:job-boards.greenhouse.io \".NET\" \"Remote\"",
+            "site:job-boards.greenhouse.io \"Solutions Architect\" \"Remote\" \"United States\"",
+            "site:job-boards.greenhouse.io \"AI Engineer\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 3),
         new("Ashby", "ashbyhq.com",
         [
-            "site:jobs.ashbyhq.com \"Software Engineer\" \"Remote\"",
-            "site:jobs.ashbyhq.com \"Senior Software Engineer\" \"Remote\"",
-            "site:jobs.ashbyhq.com \"Staff Software Engineer\" \"Remote\""
-        ], MaxPagesPerQuery: 2),
+            "site:jobs.ashbyhq.com \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.ashbyhq.com \"Senior Software Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.ashbyhq.com \"Staff Software Engineer\" \"Remote\"",
+            "site:jobs.ashbyhq.com \"Principal Software Engineer\" \"Remote\"",
+            "site:jobs.ashbyhq.com \"Lead Software Engineer\" \"Remote\"",
+            "site:jobs.ashbyhq.com \"Full Stack\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.ashbyhq.com \"Backend\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.ashbyhq.com \".NET\" \"Remote\"",
+            "site:jobs.ashbyhq.com \"Solutions Architect\" \"Remote\" \"United States\"",
+            "site:jobs.ashbyhq.com \"AI Engineer\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 3),
         new("Lever", "lever.co",
         [
-            "site:jobs.lever.co \"Software Engineer\" \"Remote\"",
-            "site:jobs.lever.co \"Senior Software Engineer\" \"Remote\""
+            "site:jobs.lever.co \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.lever.co \"Senior Software Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.lever.co \"Staff Software Engineer\" \"Remote\"",
+            "site:jobs.lever.co \"Full Stack\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.lever.co \"Backend\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.lever.co \".NET\" \"Remote\"",
+            "site:jobs.lever.co \"Solutions Architect\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 3),
+        new("SmartRecruiters", "smartrecruiters.com",
+        [
+            "site:jobs.smartrecruiters.com \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.smartrecruiters.com \"Senior Software Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.smartrecruiters.com \"Staff Software Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.smartrecruiters.com \"Full Stack\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:jobs.smartrecruiters.com \".NET\" \"Remote\" \"United States\"",
+            "site:jobs.smartrecruiters.com \"Solutions Architect\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 3),
+        new("Workable", "workable.com",
+        [
+            "site:apply.workable.com \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:apply.workable.com \"Senior Software Engineer\" \"Remote\" \"United States\"",
+            "site:apply.workable.com \"Full Stack\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:apply.workable.com \"Backend\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:apply.workable.com \".NET\" \"Remote\" \"United States\"",
+            "site:apply.workable.com \"Solutions Architect\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 3),
+        new("Rippling", "rippling.com",
+        [
+            "site:ats.rippling.com \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:ats.rippling.com \"Senior Software Engineer\" \"Remote\" \"United States\"",
+            "site:ats.rippling.com \"Staff Software Engineer\" \"Remote\"",
+            "site:ats.rippling.com \"Full Stack\" \"Engineer\" \"Remote\"",
+            "site:ats.rippling.com \"Backend\" \"Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 2),
+        new("BambooHR", "bamboohr.com",
+        [
+            "site:bamboohr.com/careers \"Software Engineer\" \"Remote\"",
+            "site:bamboohr.com/careers \"Senior Software Engineer\" \"Remote\"",
+            "site:bamboohr.com/careers \".NET\" \"Remote\""
+        ], MaxPagesPerQuery: 2),
+        new("Jobvite", "jobvite.com",
+        [
+            "site:jobs.jobvite.com \"Software Engineer\" \"Remote\"",
+            "site:jobs.jobvite.com \"Senior Software Engineer\" \"Remote\"",
+            "site:jobs.jobvite.com \".NET\" \"Remote\""
+        ], MaxPagesPerQuery: 2),
+        new("BreezyHR", "breezy.hr",
+        [
+            "site:breezy.hr \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:breezy.hr \"Senior Software Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 2),
+        new("Recruitee", "recruitee.com",
+        [
+            "site:recruitee.com \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:recruitee.com \"Senior Software Engineer\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 2),
+        new("JazzHR", "applytojob.com",
+        [
+            "site:applytojob.com \"Software Engineer\" \"Remote\"",
+            "site:applytojob.com \".NET\" \"Remote\""
+        ], MaxPagesPerQuery: 2),
+        new("Pinpoint", "pinpointhq.com",
+        [
+            "site:pinpointhq.com \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:pinpointhq.com \"Senior Software Engineer\" \"Remote\""
         ], MaxPagesPerQuery: 2),
         new("Workday", "myworkdayjobs.com",
         [
-            "site:myworkdayjobs.com \"Software Engineer\" \"Remote\"",
-            "site:myworkdayjobs.com \"Senior Software Engineer\" \"Remote\"",
-            "site:myworkdayjobs.com \"Staff Software Engineer\" \"Remote\"",
+            "site:myworkdayjobs.com \"Software Engineer\" \"Remote\" \"United States\"",
+            "site:myworkdayjobs.com \"Senior Software Engineer\" \"Remote\" \"United States\"",
+            "site:myworkdayjobs.com \"Staff Software Engineer\" \"Remote\" \"United States\"",
             "site:myworkdayjobs.com \"Principal Software Engineer\" \"Remote\"",
-            "site:myworkdayjobs.com \"Full Stack\" \"Engineer\" \"Remote\"",
-            "site:myworkdayjobs.com \"Backend\" \"Engineer\" \"Remote\""
-        ], MaxPagesPerQuery: 2),
+            "site:myworkdayjobs.com \"Lead Software Engineer\" \"Remote\" \"United States\"",
+            "site:myworkdayjobs.com \"Full Stack\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:myworkdayjobs.com \"Backend\" \"Engineer\" \"Remote\" \"United States\"",
+            "site:myworkdayjobs.com \".NET\" \"Engineer\" \"Remote\"",
+            "site:myworkdayjobs.com \"Solutions Architect\" \"Remote\" \"United States\"",
+            "site:myworkdayjobs.com \"AI Engineer\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 3),
         new("Icims", "icims.com",
         [
             "site:icims.com \"Software Engineer\" \"Remote\"",
-            "site:icims.com \"Senior Software Engineer\" \"Remote\""
+            "site:icims.com \"Senior Software Engineer\" \"Remote\"",
+            "site:icims.com \".NET\" \"Remote\"",
+            "site:icims.com \"Full Stack\" \"Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 2),
+        new("Paylocity", "paylocity.com",
+        [
+            "site:recruiting.paylocity.com \"Software Engineer\" \"Remote\"",
+            "site:recruiting.paylocity.com \".NET\" \"Remote\""
+        ], MaxPagesPerQuery: 1),
+        new("Paycom", "paycomonline.net",
+        [
+            "site:paycomonline.net \"Software Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 1),
+        new("UKG", "ultipro.com",
+        [
+            "site:ultipro.com \"Software Engineer\" \"Remote\"",
+            "site:ultipro.com \"Senior Software Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 2),
+        new("Dayforce", "dayforcehcm.com",
+        [
+            "site:dayforcehcm.com \"Software Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 1),
+        new("SuccessFactors", "successfactors.com",
+        [
+            "site:successfactors.com \"Software Engineer\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 1),
+        new("Taleo", "taleo.net",
+        [
+            "site:taleo.net \"Software Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 1),
+        new("Avature", "avature.net",
+        [
+            "site:avature.net \"Software Engineer\" \"Remote\" \"United States\""
+        ], MaxPagesPerQuery: 1),
+        new("BrassRing", "brassring.com",
+        [
+            "site:brassring.com \"Software Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 1),
+        new("WorkAtAStartup", "workatastartup.com",
+        [
+            "site:workatastartup.com/jobs \"Software Engineer\" \"Remote\"",
+            "site:workatastartup.com/jobs \"Senior Software Engineer\" \"Remote\"",
+            "site:workatastartup.com/jobs \"Full Stack\" \"Remote\"",
+            "site:workatastartup.com/jobs \"AI Engineer\" \"Remote\""
+        ], MaxPagesPerQuery: 2),
+        new("BuiltIn", "builtin.com",
+        [
+            "site:builtin.com/job \"Software Engineer\" \"Remote\"",
+            "site:builtin.com/job \"Senior Software Engineer\" \"Remote\"",
+            "site:builtin.com/job \"Staff Software Engineer\" \"Remote\"",
+            "site:builtin.com/job \".NET\" \"Remote\""
         ], MaxPagesPerQuery: 2)
     ];
 
@@ -106,7 +245,7 @@ public sealed class JobScoutService
     public ScoutRunStatus GetStatus() => status;
 
     public async Task<ScoutRunStatus> RunScoutPassAsync(
-        string tbs = "qdr:d14",
+        string tbs = "qdr:m",
         IEnumerable<string>? onlyPlatforms = null,
         CancellationToken cancellationToken = default)
     {
@@ -169,7 +308,7 @@ public sealed class JobScoutService
                             board.Domain,
                             activeTbs,
                             page,
-                            num: 10,
+                            num: 20,
                             cancellationToken);
                         activeTbs = resolvedTbs;
 
@@ -179,6 +318,7 @@ public sealed class JobScoutService
                             continue;
                         }
 
+                        var pageCandidates = new List<(string NormalizedUrl, SearchEngineResult Result)>();
                         foreach (var result in results)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
@@ -208,31 +348,53 @@ public sealed class JobScoutService
                                 continue;
                             }
 
-                            checkedCount++;
-                            status = new ScoutRunStatus(true, board.Platform, startedAt, status.LastFinishedAt, checkedCount, addedCount, skippedCount, "");
-
-                            var verified = await FetchAndVerifyPostingAsync(board.Platform, normalizedUrl, result, cancellationToken);
-                            if (verified is null)
-                            {
-                                skippedCount++;
-                                continue;
-                            }
-
-                            var (eligible, queuedItem, rejectReason) = EvaluateJobEligibility(verified, result.Snippet);
-                            if (!eligible || queuedItem is null)
-                            {
-                                skippedCount++;
-                                Console.WriteLine($"  [JobScout] Skipped ({board.Platform}) {verified.Title}: {rejectReason}");
-                                continue;
-                            }
-
-                            boardDiscovered.Add(queuedItem);
-                            Console.WriteLine(
-                                $"  [JobScout] + Queued ({queuedItem.Platform}) {queuedItem.Title} @ {queuedItem.Company} [{queuedItem.Location}]" +
-                                (string.IsNullOrWhiteSpace(queuedItem.SalaryText) ? " (salary unlisted)" : $" ({queuedItem.SalaryText})"));
+                            pageCandidates.Add((normalizedUrl, result));
                         }
 
-                        if (rawCount < 5)
+                        if (pageCandidates.Count > 0)
+                        {
+                            using var throttle = new SemaphoreSlim(6, 6);
+                            var verifyTasks = pageCandidates.Select(async candidate =>
+                            {
+                                await throttle.WaitAsync(cancellationToken);
+                                try
+                                {
+                                    var verified = await FetchAndVerifyPostingAsync(board.Platform, candidate.NormalizedUrl, candidate.Result, cancellationToken);
+                                    return (candidate.Result, Verified: verified);
+                                }
+                                finally
+                                {
+                                    throttle.Release();
+                                }
+                            }).ToList();
+
+                            var verifiedBatch = await Task.WhenAll(verifyTasks);
+                            foreach (var (result, verified) in verifiedBatch)
+                            {
+                                checkedCount++;
+                                if (verified is null)
+                                {
+                                    skippedCount++;
+                                    continue;
+                                }
+
+                                var (eligible, queuedItem, rejectReason) = EvaluateJobEligibility(verified, result.Snippet);
+                                if (!eligible || queuedItem is null)
+                                {
+                                    skippedCount++;
+                                    Console.WriteLine($"  [JobScout] Skipped ({board.Platform}) {verified.Title}: {rejectReason}");
+                                    continue;
+                                }
+
+                                boardDiscovered.Add(queuedItem);
+                                Console.WriteLine(
+                                    $"  [JobScout] + Queued ({queuedItem.Platform}) {queuedItem.Title} @ {queuedItem.Company} [{queuedItem.Location}]" +
+                                    (string.IsNullOrWhiteSpace(queuedItem.SalaryText) ? " (salary unlisted)" : $" ({queuedItem.SalaryText})"));
+                            }
+                            status = new ScoutRunStatus(true, board.Platform, startedAt, status.LastFinishedAt, checkedCount, addedCount, skippedCount, "");
+                        }
+
+                        if (rawCount < 10)
                         {
                             break;
                         }
@@ -282,6 +444,10 @@ public sealed class JobScoutService
         {
             return (false, null, $"Excluded title keyword '{excludedKeyword}'");
         }
+        if (!SoftwareRoleTitlePattern.IsMatch(posting.Title ?? ""))
+        {
+            return (false, null, $"Not a software engineering/architecture title ('{posting.Title}')");
+        }
 
         if (!IsEligibleUsRemotePosting(posting, searchSnippet))
         {
@@ -320,9 +486,11 @@ public sealed class JobScoutService
             Company: CleanText(posting.Company),
             Location: CleanText(string.IsNullOrWhiteSpace(posting.RemoteType)
                 ? posting.Location
-                : (posting.Location.Contains(posting.RemoteType, StringComparison.OrdinalIgnoreCase)
-                    ? posting.Location
-                    : $"{posting.Location} ({posting.RemoteType})").Trim(' ', '(', ')')),
+                : (string.IsNullOrWhiteSpace(posting.Location)
+                    ? posting.RemoteType
+                    : (posting.Location.Contains(posting.RemoteType, StringComparison.OrdinalIgnoreCase)
+                        ? posting.Location
+                        : $"{posting.Location} ({posting.RemoteType})"))),
             SalaryText: hasSalary ? matchedSnippet : "",
             SalaryMinUsd: hasSalary ? minUsd : null,
             SalaryMaxUsd: hasSalary ? maxUsd : null,
@@ -364,6 +532,17 @@ public sealed class JobScoutService
             return false;
         }
 
+        var urlWithoutLocale = Regex.Replace(Uri.UnescapeDataString(posting.Url ?? ""), @"/(?:en|es|fr|de|pt)-US/", "/", RegexOptions.IgnoreCase);
+        var urlAndTitle = $"{urlWithoutLocale}\n{posting.Title}";
+        if (Regex.IsMatch(urlAndTitle, @"\binternational\s+remote\b", RegexOptions.IgnoreCase))
+        {
+            return false;
+        }
+        if (NonUsCountryOnlyPattern.IsMatch(urlAndTitle) && !UsLocationSignalPattern.IsMatch(urlAndTitle))
+        {
+            return false;
+        }
+
         if (RemoteLocationFilter.IsEligibleRemoteLocationText(cleanedHeader))
         {
             return true;
@@ -371,12 +550,6 @@ public sealed class JobScoutService
         if (headerMentionsRemote && (!headerHasNonUs || headerHasUs))
         {
             return true;
-        }
-
-        var urlAndTitle = $"{Uri.UnescapeDataString(posting.Url ?? "")}\n{posting.Title}";
-        if (NonUsCountryOnlyPattern.IsMatch(urlAndTitle) && !UsLocationSignalPattern.IsMatch(urlAndTitle))
-        {
-            return false;
         }
 
         var remoteInUrlOrTitle = Regex.IsMatch(urlAndTitle, @"\bremote\b", RegexOptions.IgnoreCase);
@@ -579,6 +752,142 @@ public sealed class JobScoutService
         }
     }
 
+    public static ScoutVerifiedPosting? ParseSmartRecruitersJson(string postingUrl, string companyFallback, string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var title = ReadJsonString(root, "name");
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                return null;
+            }
+
+            var company = companyFallback;
+            if (root.TryGetProperty("company", out var compObj) && compObj.ValueKind == JsonValueKind.Object)
+            {
+                var compName = ReadJsonString(compObj, "name");
+                if (!string.IsNullOrWhiteSpace(compName)) company = compName;
+            }
+
+            var locParts = new List<string>();
+            var remoteType = "";
+            if (root.TryGetProperty("location", out var locObj) && locObj.ValueKind == JsonValueKind.Object)
+            {
+                var fullLoc = ReadJsonString(locObj, "fullLocation");
+                if (!string.IsNullOrWhiteSpace(fullLoc))
+                {
+                    locParts.Add(fullLoc);
+                }
+                else
+                {
+                    foreach (var key in new[] { "city", "region", "country" })
+                    {
+                        var val = ReadJsonString(locObj, key);
+                        if (!string.IsNullOrWhiteSpace(val)) locParts.Add(val);
+                    }
+                }
+                if (locObj.TryGetProperty("remote", out var remEl) && remEl.ValueKind == JsonValueKind.True)
+                {
+                    remoteType = "Remote";
+                }
+                else if (locObj.TryGetProperty("hybrid", out var hybEl) && hybEl.ValueKind == JsonValueKind.True)
+                {
+                    remoteType = "Hybrid";
+                }
+            }
+
+            var descParts = new List<string>();
+            if (root.TryGetProperty("jobAd", out var jobAd) &&
+                jobAd.ValueKind == JsonValueKind.Object &&
+                jobAd.TryGetProperty("sections", out var secs) &&
+                secs.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in secs.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.Object) continue;
+                    var secTitle = ReadJsonString(prop.Value, "title");
+                    var secText = HtmlToPlainText(ReadJsonString(prop.Value, "text"));
+                    if (!string.IsNullOrWhiteSpace(secTitle)) descParts.Add(secTitle);
+                    if (!string.IsNullOrWhiteSpace(secText)) descParts.Add(secText);
+                }
+            }
+
+            return new ScoutVerifiedPosting(
+                Url: postingUrl,
+                Platform: "SmartRecruiters",
+                Title: title,
+                Company: company,
+                Location: string.Join(", ", locParts),
+                RemoteType: remoteType,
+                JobDescription: string.Join("\n\n", descParts),
+                PostedHint: ReadJsonString(root, "releasedDate"),
+                IsClosed: false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public static ScoutVerifiedPosting? ParseWorkableJson(string postingUrl, string companyFallback, string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var title = ReadJsonString(root, "title");
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                return null;
+            }
+
+            var remoteType = "";
+            if (root.TryGetProperty("remote", out var remEl) && remEl.ValueKind == JsonValueKind.True)
+            {
+                remoteType = "Remote";
+            }
+            var workplace = ReadJsonString(root, "workplace");
+            if (!string.IsNullOrWhiteSpace(workplace))
+            {
+                remoteType = workplace.Equals("remote", StringComparison.OrdinalIgnoreCase) ? "Remote" : workplace;
+            }
+
+            var locParts = new List<string>();
+            if (root.TryGetProperty("location", out var locObj) && locObj.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var key in new[] { "city", "region", "country" })
+                {
+                    var val = ReadJsonString(locObj, key);
+                    if (!string.IsNullOrWhiteSpace(val)) locParts.Add(val);
+                }
+            }
+
+            var descParts = new List<string>
+            {
+                HtmlToPlainText(ReadJsonString(root, "description")),
+                HtmlToPlainText(ReadJsonString(root, "requirements")),
+                HtmlToPlainText(ReadJsonString(root, "benefits"))
+            };
+
+            return new ScoutVerifiedPosting(
+                Url: postingUrl,
+                Platform: "Workable",
+                Title: title,
+                Company: companyFallback,
+                Location: string.Join(", ", locParts),
+                RemoteType: remoteType,
+                JobDescription: string.Join("\n\n", descParts.Where(p => !string.IsNullOrWhiteSpace(p))),
+                PostedHint: ReadJsonString(root, "published"),
+                IsClosed: false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private static async Task<ScoutVerifiedPosting?> FetchAndVerifyPostingAsync(
         string platform,
         string url,
@@ -592,6 +901,8 @@ public sealed class JobScoutService
                 "workday" => await FetchWorkdayPostingAsync(url, searchResult, cancellationToken),
                 "greenhouse" => await FetchGreenhousePostingAsync(url, searchResult, cancellationToken),
                 "lever" => await FetchLeverPostingAsync(url, searchResult, cancellationToken),
+                "smartrecruiters" => await FetchSmartRecruitersPostingAsync(url, searchResult, cancellationToken),
+                "workable" => await FetchWorkablePostingAsync(url, searchResult, cancellationToken),
                 "ashby" => await FetchHtmlJsonLdPostingAsync("Ashby", url, searchResult, cancellationToken),
                 "icims" => await FetchIcimsPostingAsync(url, searchResult, cancellationToken),
                 _ => await FetchHtmlJsonLdPostingAsync(platform, url, searchResult, cancellationToken)
@@ -601,6 +912,72 @@ public sealed class JobScoutService
         {
             return null;
         }
+    }
+
+    private static async Task<ScoutVerifiedPosting?> FetchSmartRecruitersPostingAsync(
+        string url,
+        SearchEngineResult searchResult,
+        CancellationToken cancellationToken)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            var match = Regex.Match(uri.AbsolutePath, @"^/([^/]+)/([A-Za-z0-9]+)", RegexOptions.IgnoreCase);
+            if (match.Success)
+            {
+                var companySlug = match.Groups[1].Value;
+                var postingId = match.Groups[2].Value;
+                var apiUrl = $"https://api.smartrecruiters.com/v1/companies/{Uri.EscapeDataString(companySlug)}/postings/{Uri.EscapeDataString(postingId)}";
+                using var resp = await Http.GetAsync(apiUrl, cancellationToken);
+                if (resp.StatusCode == HttpStatusCode.NotFound || resp.StatusCode == HttpStatusCode.Gone)
+                {
+                    return new ScoutVerifiedPosting(url, "SmartRecruiters", searchResult.Title, PrettifySlug(companySlug), "", "", "", "", IsClosed: true);
+                }
+                if (resp.IsSuccessStatusCode)
+                {
+                    var json = await resp.Content.ReadAsStringAsync(cancellationToken);
+                    var parsed = ParseSmartRecruitersJson(url, PrettifySlug(companySlug), json);
+                    if (parsed is not null)
+                    {
+                        return parsed;
+                    }
+                }
+            }
+        }
+
+        return await FetchHtmlJsonLdPostingAsync("SmartRecruiters", url, searchResult, cancellationToken);
+    }
+
+    private static async Task<ScoutVerifiedPosting?> FetchWorkablePostingAsync(
+        string url,
+        SearchEngineResult searchResult,
+        CancellationToken cancellationToken)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            var match = Regex.Match(uri.AbsolutePath, @"^/([^/]+)/j/([A-Za-z0-9]+)", RegexOptions.IgnoreCase);
+            if (match.Success)
+            {
+                var companySlug = match.Groups[1].Value;
+                var shortcode = match.Groups[2].Value;
+                var apiUrl = $"https://apply.workable.com/api/v2/accounts/{Uri.EscapeDataString(companySlug)}/jobs/{Uri.EscapeDataString(shortcode)}";
+                using var resp = await Http.GetAsync(apiUrl, cancellationToken);
+                if (resp.StatusCode == HttpStatusCode.NotFound || resp.StatusCode == HttpStatusCode.Gone)
+                {
+                    return new ScoutVerifiedPosting(url, "Workable", searchResult.Title, PrettifySlug(companySlug), "", "", "", "", IsClosed: true);
+                }
+                if (resp.IsSuccessStatusCode)
+                {
+                    var json = await resp.Content.ReadAsStringAsync(cancellationToken);
+                    var parsed = ParseWorkableJson(url, PrettifySlug(companySlug), json);
+                    if (parsed is not null)
+                    {
+                        return parsed;
+                    }
+                }
+            }
+        }
+
+        return await FetchHtmlJsonLdPostingAsync("Workable", url, searchResult, cancellationToken);
     }
 
     private static async Task<ScoutVerifiedPosting?> FetchWorkdayPostingAsync(
@@ -735,13 +1112,22 @@ public sealed class JobScoutService
 
         var finalUrl = canonicalUrlOverride ?? resp.RequestMessage?.RequestUri?.ToString() ?? fetchUrl;
         var ld = TryParseJobPostingJsonLd(html);
-        var plainBody = HtmlToPlainText(html);
+        var plainBody = StripRelatedJobsSections(HtmlToPlainText(html));
 
         var title = !string.IsNullOrWhiteSpace(ld?.Title) ? ld!.Title : CleanSearchTitle(searchResult.Title, platform);
         var company = !string.IsNullOrWhiteSpace(ld?.Company) ? ld!.Company : ExtractCompanyFromUrl(finalUrl);
         var location = !string.IsNullOrWhiteSpace(ld?.Location) ? ld!.Location : ExtractMetaLocationHint(html, searchResult.Snippet);
         var remoteType = ld?.RemoteType ?? "";
         var description = !string.IsNullOrWhiteSpace(ld?.Description) ? ld!.Description : plainBody;
+        // Many boards (e.g. BuiltIn) show the salary badge ("92K-164K Annually") in the HTML header outside JSON-LD description.
+        // Scan only the top header slice (never Similar Jobs footers) so other jobs' salaries never pollute this posting.
+        var headerSlice = plainBody.Length <= 2500 ? plainBody : plainBody[..2500];
+        if (!string.IsNullOrWhiteSpace(ld?.Description) &&
+            !MinimumSalaryFilter.TryExtractSalaryRangeFromText(description, out _, out _, out _) &&
+            MinimumSalaryFilter.TryExtractSalaryRangeFromText(headerSlice, out _, out _, out var pageSalarySnippet))
+        {
+            description = $"Salary: {pageSalarySnippet}\n\n{description}";
+        }
         var posted = ld?.DatePosted ?? ExtractDatePrefixFromSnippet(searchResult.Snippet);
 
         return new ScoutVerifiedPosting(
@@ -946,6 +1332,44 @@ public sealed class JobScoutService
                        path.Split('/', StringSplitOptions.RemoveEmptyEntries).Length >= 2,
             "icims" => uri.Host.EndsWith("icims.com", StringComparison.OrdinalIgnoreCase) &&
                        Regex.IsMatch(path, @"/jobs/\d+", RegexOptions.IgnoreCase),
+            "smartrecruiters" => uri.Host.Contains("smartrecruiters.com", StringComparison.OrdinalIgnoreCase) &&
+                                 Regex.IsMatch(path, @"^/[^/]+/[A-Za-z0-9]{6,}", RegexOptions.IgnoreCase),
+            "workable" => uri.Host.Contains("workable.com", StringComparison.OrdinalIgnoreCase) &&
+                          Regex.IsMatch(path, @"^/[^/]+/j/[A-Za-z0-9]+", RegexOptions.IgnoreCase),
+            "rippling" => uri.Host.Contains("rippling.com", StringComparison.OrdinalIgnoreCase) &&
+                          Regex.IsMatch(path, @"/jobs/[A-Za-z0-9\-]{6,}", RegexOptions.IgnoreCase),
+            "bamboohr" => uri.Host.EndsWith("bamboohr.com", StringComparison.OrdinalIgnoreCase) &&
+                          Regex.IsMatch(path, @"/careers/\d+", RegexOptions.IgnoreCase),
+            "jobvite" => uri.Host.Contains("jobvite.com", StringComparison.OrdinalIgnoreCase) &&
+                         Regex.IsMatch(path, @"/job/[A-Za-z0-9]+", RegexOptions.IgnoreCase),
+            "breezyhr" => uri.Host.EndsWith("breezy.hr", StringComparison.OrdinalIgnoreCase) &&
+                          Regex.IsMatch(path, @"/p/[A-Za-z0-9]+", RegexOptions.IgnoreCase),
+            "recruitee" => uri.Host.EndsWith("recruitee.com", StringComparison.OrdinalIgnoreCase) &&
+                           Regex.IsMatch(path, @"/o/[^/]+", RegexOptions.IgnoreCase),
+            "jazzhr" => (uri.Host.EndsWith("applytojob.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith("jazzhr.com", StringComparison.OrdinalIgnoreCase)) &&
+                        Regex.IsMatch(path, @"/apply/[A-Za-z0-9]+", RegexOptions.IgnoreCase),
+            "pinpoint" => uri.Host.EndsWith("pinpointhq.com", StringComparison.OrdinalIgnoreCase) &&
+                          Regex.IsMatch(path, @"/postings/[A-Za-z0-9\-]+", RegexOptions.IgnoreCase),
+            "paylocity" => uri.Host.Contains("paylocity.com", StringComparison.OrdinalIgnoreCase) &&
+                           Regex.IsMatch(url, @"/Details/\d+|/Jobs/Details/\d+", RegexOptions.IgnoreCase),
+            "paycom" => uri.Host.Contains("paycomonline.net", StringComparison.OrdinalIgnoreCase) &&
+                        Regex.IsMatch(url, @"job=|/jobs/|clientkey=", RegexOptions.IgnoreCase),
+            "ukg" => (uri.Host.Contains("ultipro.com", StringComparison.OrdinalIgnoreCase) || uri.Host.Contains("ukg.net", StringComparison.OrdinalIgnoreCase)) &&
+                     Regex.IsMatch(url, @"OpportunityDetail|opportunityId=|/jobs/", RegexOptions.IgnoreCase),
+            "dayforce" => uri.Host.Contains("dayforcehcm.com", StringComparison.OrdinalIgnoreCase) &&
+                          Regex.IsMatch(url, @"/Posting/View/\d+|/jobs/\d+", RegexOptions.IgnoreCase),
+            "successfactors" => uri.Host.Contains("successfactors.com", StringComparison.OrdinalIgnoreCase) &&
+                                Regex.IsMatch(url, @"jobReqId=|/job/", RegexOptions.IgnoreCase),
+            "taleo" => uri.Host.Contains("taleo.net", StringComparison.OrdinalIgnoreCase) &&
+                       Regex.IsMatch(url, @"jobdetail\.ftl|job=\d+|requisition", RegexOptions.IgnoreCase),
+            "avature" => uri.Host.Contains("avature.net", StringComparison.OrdinalIgnoreCase) &&
+                         Regex.IsMatch(url, @"JobDetail|jobId=", RegexOptions.IgnoreCase),
+            "brassring" => uri.Host.Contains("brassring.com", StringComparison.OrdinalIgnoreCase) &&
+                           Regex.IsMatch(url, @"jobDetails|jobid=", RegexOptions.IgnoreCase),
+            "workatastartup" => uri.Host.Contains("workatastartup.com", StringComparison.OrdinalIgnoreCase) &&
+                                Regex.IsMatch(path, @"^/jobs/\d+", RegexOptions.IgnoreCase),
+            "builtin" => uri.Host.Contains("builtin.com", StringComparison.OrdinalIgnoreCase) &&
+                         Regex.IsMatch(path, @"^/job/[^/]+/\d+", RegexOptions.IgnoreCase),
             _ => true
         };
     }
@@ -958,9 +1382,18 @@ public sealed class JobScoutService
         }
 
         var host = uri.Host.ToLowerInvariant();
-        if (host.EndsWith("myworkdayjobs.com"))
+        if (host.EndsWith("myworkdayjobs.com") ||
+            host.EndsWith("bamboohr.com") ||
+            host.EndsWith("breezy.hr") ||
+            host.EndsWith("recruitee.com") ||
+            host.EndsWith("applytojob.com") ||
+            host.EndsWith("pinpointhq.com") ||
+            host.EndsWith("avature.net") ||
+            host.EndsWith("taleo.net"))
         {
-            return PrettifySlug(host.Split('.')[0]);
+            var sub = host.Split('.')[0];
+            sub = Regex.Replace(sub, @"^(?:careers|jobs|apply|talent)[-_]?", "", RegexOptions.IgnoreCase);
+            return PrettifySlug(sub);
         }
         if (host.EndsWith("icims.com"))
         {
@@ -994,7 +1427,7 @@ public sealed class JobScoutService
     private static string CleanSearchTitle(string title, string platform)
     {
         var clean = CleanText(title);
-        clean = Regex.Replace(clean, @"\s*[-|–—]\s*(?:Myworkdayjobs\.com|Workday|Greenhouse|Lever|Ashby|iCIMS).*$", "", RegexOptions.IgnoreCase).Trim();
+        clean = Regex.Replace(clean, @"\s*[-|–—]\s*(?:Myworkdayjobs\.com|Workday|Greenhouse|Lever|Ashby|iCIMS|SmartRecruiters|Workable|Rippling|BambooHR|Jobvite|Breezy|Recruitee|JazzHR|Pinpoint|Paylocity|Paycom|UKG|Dayforce|Taleo|Built In).*$", "", RegexOptions.IgnoreCase).Trim();
         return string.IsNullOrWhiteSpace(clean) ? $"{platform} Job" : clean;
     }
 
@@ -1015,10 +1448,27 @@ public sealed class JobScoutService
         return val.ValueKind == JsonValueKind.String ? (val.GetString() ?? "").Trim() : "";
     }
 
+    public static string StripRelatedJobsSections(string? plainText)
+    {
+        if (string.IsNullOrWhiteSpace(plainText)) return "";
+        var lines = plainText.Split('\n');
+        var kept = new List<string>(lines.Length);
+        foreach (var line in lines)
+        {
+            var trimmed = line.Trim();
+            if (RelatedJobsHeadingPattern.IsMatch(trimmed))
+            {
+                break;
+            }
+            kept.Add(line);
+        }
+        return string.Join("\n", kept);
+    }
+
     private static string HtmlToPlainText(string? html)
     {
         if (string.IsNullOrWhiteSpace(html)) return "";
-        var noScripts = Regex.Replace(html, @"<(?:script|style|noscript)[^>]*>[\s\S]*?</(?:script|style|noscript)>", " ", RegexOptions.IgnoreCase);
+        var noScripts = Regex.Replace(html, @"<(?:script|style|noscript|footer|aside)[^>]*>[\s\S]*?</(?:script|style|noscript|footer|aside)>", " ", RegexOptions.IgnoreCase);
         var withBreaks = Regex.Replace(noScripts, @"<(?:br|/p|/div|/li|/h[1-6])[^>]*>", "\n", RegexOptions.IgnoreCase);
         var stripped = Regex.Replace(withBreaks, @"<[^>]+>", " ");
         var decoded = WebUtility.HtmlDecode(stripped);

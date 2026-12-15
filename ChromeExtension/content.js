@@ -104,10 +104,24 @@
           return;
         }
 
+        // Never learn partial filter keystrokes typed into a React-Select / combobox search input
+        if (target.getAttribute("role") === "combobox" || target.closest(".select__control, [class*='select__control']")) {
+          const ctrl = target.closest(".select__control, [class*='select__control']");
+          const selectedText = clean(ctrl?.querySelector(".select__single-value, [class*='singleValue']")?.innerText || "");
+          const q = target.getAttribute("data-ja-watch-question") || getFieldLabel(target);
+          if (q && selectedText && !M.isPlaceholderText(selectedText)) {
+            sendLearnedAnswer(q, selectedText, target);
+          }
+          return;
+        }
+
         // Text / number / tel / email / url inputs
         const val = clean(target.value);
         if (!val) return;
         const q = target.getAttribute("data-ja-watch-question") || getFieldLabel(target);
+        if (!q || /^(?:textbox|field[-_]\d+|[A-Za-z0-9_-]{6,14})$/.test(q) && !/\s/.test(q) && !/^(?:name|email|phone|city|state|zip|country|gpa|github|website|linkedin|school|degree|salary)$/i.test(q)) {
+          return;
+        }
         if (q && (target.hasAttribute("data-ja-watch-question") || target.classList.contains(HIGHLIGHT_CLASS) || isFieldRequired(target, q))) {
           sendLearnedAnswer(q, val, target);
         }
@@ -301,7 +315,17 @@
       return txt;
     }
     if (tag === "INPUT" || tag === "TEXTAREA") {
-      return (el.value || "").trim();
+      const val = (el.value || "").trim();
+      if (val) return val;
+      if (el.getAttribute("role") === "combobox") {
+        const ctrl = el.closest(".select__control, [class*='select__control']");
+        const single = ctrl?.querySelector(".select__single-value, [class*='singleValue']");
+        if (single) {
+          const sv = clean(single.innerText);
+          if (sv && !M.isPlaceholderText(sv)) return sv;
+        }
+      }
+      return "";
     }
     const txt = clean(el.innerText);
     return M.isPlaceholderText(txt) ? "" : txt;
@@ -335,13 +359,34 @@
     return null;
   }
 
+  function findDeclineFallbackOption(options, getText, answer, question) {
+    const a = M.normalizeText((answer || "").replace(/['’‘]/g, ""));
+    const isDeclineAns =
+      a.includes("dont wish") || a.includes("do not wish") || a.includes("decline") ||
+      a.includes("prefer not") || a.includes("choose not");
+    if (!isDeclineAns) return null;
+
+    const declineRe = /\b(?:decline|do\s+not\s+wish|don'?t\s+wish|do\s+not\s+want|don'?t\s+want|prefer\s+not|choose\s+not|rather\s+not|not\s+wish\s+to|do\s+not\s+disclose|do\s+not\s+provide|undisclosed|opt\s+out)\b/i;
+    const decl = options.find(opt => declineRe.test(getText(opt) || ""));
+    if (decl) return decl;
+
+    // If an EEO question (e.g. Hispanic/Latino or Transgender) is strictly Yes/No with no decline option, fall back to No.
+    if (/\b(?:hispanic|latino|transgender|veteran|disability)\b/i.test(question || "")) {
+      return options.find(opt => /^no(?:\b|$)/i.test(clean(getText(opt)))) || null;
+    }
+    return null;
+  }
+
   function findLooseYesNoOption(options, getText, answer) {
     const a = M.normalizeText(answer);
     if (a !== "yes" && a !== "no") return null;
     if (a === "yes") {
       return options.find(opt => {
         const n = M.normalizeText(getText(opt));
-        return n === "yes" || n.startsWith("yes ") || n.startsWith("i am ") || n.startsWith("i do ") || n.startsWith("i have ") || n.startsWith("i consent") || n === "agree" || n === "i agree";
+        return n === "yes" || n.startsWith("yes ") || n.startsWith("i am ") || n.startsWith("i do ") || n.startsWith("i have ") ||
+          n.startsWith("i consent") || n === "agree" || n === "i agree" ||
+          n === "acknowledge" || n === "i acknowledge" || n === "acknowledged" || n.startsWith("acknowledge ") ||
+          n === "accept" || n === "i accept" || n === "confirm" || n === "i confirm";
       }) || null;
     }
     return options.find(opt => {
@@ -399,7 +444,8 @@
       match = findPhoneTypeFallbackOption(options, li => li.innerText || li.getAttribute("aria-label") || "", question);
     }
     if (!match) {
-      match = findLooseYesNoOption(options, li => li.innerText || li.getAttribute("aria-label") || "", answer);
+      match = findDeclineFallbackOption(options, li => li.innerText || li.getAttribute("aria-label") || "", answer, question) ||
+        findLooseYesNoOption(options, li => li.innerText || li.getAttribute("aria-label") || "", answer);
     }
     if (!match && /how did you hear|source/i.test(question)) {
       match = options.find(li => /linkedin/i.test(li.innerText || "")) ||
@@ -420,11 +466,37 @@
   }
 
   async function fillGenericCombobox(el, answer, question) {
-    const clickTarget = el.closest(".select__control, [class*='select__control']") || el;
+    const reactSelectCtrl = el.closest(".select__control, [class*='select__control']");
+    const clickTarget = reactSelectCtrl || el;
     clickTarget.scrollIntoView({ block: "center", behavior: "instant" });
+
+    const findVisibleMenuOptions = () => {
+      const controlledId = (el.getAttribute("aria-controls") || el.getAttribute("aria-owns") || "").split(/\s+/)[0];
+      let scope = controlledId ? document.getElementById(controlledId) : null;
+      if (!scope || !isVisible(scope)) {
+        const popups = Array.from(document.querySelectorAll('[role="listbox"], .select__menu, [class*="select__menu"], [data-automation-id="activeListContainer"]')).filter(isVisible);
+        scope = popups[popups.length - 1] || null;
+      }
+      if (!scope) return [];
+      return Array.from(scope.querySelectorAll('[role="option"]:not([data-automation-id="selectedItem"]), .select__option, div[class*="-option"], li'))
+        .filter(opt => isVisible(opt) && !M.isPlaceholderText(opt.innerText));
+    };
+
     if (clickTarget.tagName === "BUTTON") {
       clickTarget.focus();
       clickTarget.click();
+    } else if (reactSelectCtrl && el.tagName === "INPUT") {
+      // Greenhouse React-Select v5 opens cleanly on focus + ArrowDown without accidentally toggling closed
+      el.focus();
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", keyCode: 40, which: 40, bubbles: true, cancelable: true }));
+      await sleep(160);
+      if (findVisibleMenuOptions().length === 0) {
+        const toggleBtn = reactSelectCtrl.querySelector('button[aria-label*="Toggle" i], .select__dropdown-indicator, [class*="indicatorContainer"]');
+        const openEl = toggleBtn || reactSelectCtrl;
+        openEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        openEl.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+        openEl.click();
+      }
     } else {
       clickTarget.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
       clickTarget.click();
@@ -433,24 +505,16 @@
       }
     }
 
-    let opts = [];
-    for (let attempt = 0; attempt < 6; attempt++) {
-      await sleep(200);
-      const controlledId = (el.getAttribute("aria-controls") || el.getAttribute("aria-owns") || "").split(/\s+/)[0];
-      let scope = controlledId ? document.getElementById(controlledId) : null;
-      if (!scope || !isVisible(scope)) {
-        const popups = Array.from(document.querySelectorAll('[role="listbox"], .select__menu, [class*="select__menu"], [data-automation-id="activeListContainer"]')).filter(isVisible);
-        scope = popups[popups.length - 1] || null;
-      }
-      if (!scope) continue;
-      opts = Array.from(scope.querySelectorAll('[role="option"]:not([data-automation-id="selectedItem"]), .select__option, div[class*="-option"], li'))
-        .filter(opt => isVisible(opt) && !M.isPlaceholderText(opt.innerText));
-      if (opts.length > 0) break;
+    let opts = findVisibleMenuOptions();
+    for (let attempt = 0; attempt < 6 && opts.length === 0; attempt++) {
+      await sleep(180);
+      opts = findVisibleMenuOptions();
     }
 
     let match = opts.find(opt => M.normalizeText(opt.innerText) === M.normalizeText(answer));
     if (!match) match = opts.find(opt => M.answersEqual(answer, opt.innerText, question));
     if (!match) match = findPhoneTypeFallbackOption(opts, opt => opt.innerText || "", question);
+    if (!match) match = findDeclineFallbackOption(opts, opt => opt.innerText || "", answer, question);
     if (!match) match = findLooseYesNoOption(opts, opt => opt.innerText || "", answer);
     if (match) {
       match.scrollIntoView({ block: "nearest", behavior: "instant" });
@@ -493,6 +557,7 @@
     if (!match) {
       const selectable = opts.filter(o => o.value && !M.isPlaceholderText(o.text));
       match = findPhoneTypeFallbackOption(selectable, o => o.text || "", question) ||
+        findDeclineFallbackOption(selectable, o => o.text || "", answer, question) ||
         findLooseYesNoOption(selectable, o => o.text || "", answer);
     }
     if (!match && /how did you hear|source/i.test(question)) {
@@ -936,6 +1001,77 @@
     return groups;
   }
 
+  async function fillWorkdayCurrentDateInputs() {
+    let filled = 0;
+    const today = new Date();
+    const mm = String(today.getMonth() + 1).padStart(2, "0");
+    const dd = String(today.getDate()).padStart(2, "0");
+    const yyyy = String(today.getFullYear());
+
+    const wrappers = Array.from(document.querySelectorAll('[data-automation-id="dateInputWrapper"]')).filter(isVisible);
+    const seen = new Set();
+
+    const tryFillWrapper = async (wrapper) => {
+      if (!wrapper || seen.has(wrapper)) return;
+      seen.add(wrapper);
+
+      const monthEl = wrapper.querySelector('[data-automation-id="dateSectionMonth-input"], input[aria-label="Month"]');
+      const dayEl = wrapper.querySelector('[data-automation-id="dateSectionDay-input"], input[aria-label="Day"]');
+      const yearEl = wrapper.querySelector('[data-automation-id="dateSectionYear-input"], input[aria-label="Year"]');
+      if (!monthEl || !dayEl || !yearEl) return; // Work Experience From/To only has Month+Year
+
+      const container = wrapper.closest('[data-automation-id^="formField-"], fieldset, .form-group') || wrapper.parentElement;
+      const lblText = clean(container?.querySelector("label, legend")?.innerText || container?.getAttribute("data-automation-id") || "");
+      if (/\b(?:birth|dob|start|available|graduation|from|to|expir|education|experience)\b/i.test(lblText)) {
+        return;
+      }
+
+      const curM = (monthEl.value || "").trim();
+      const curD = (dayEl.value || "").trim();
+      const curY = (yearEl.value || "").trim();
+      if (/\d/.test(curM) || /\d/.test(curD) || /\d/.test(curY)) return;
+
+      monthEl.scrollIntoView({ block: "center", behavior: "instant" });
+      monthEl.focus();
+      setNativeValue(monthEl, mm);
+      dayEl.focus();
+      setNativeValue(dayEl, dd);
+      yearEl.focus();
+      setNativeValue(yearEl, yyyy);
+      yearEl.blur();
+      await sleep(120);
+
+      // Backup: if Workday's masked date input didn't commit typed values, use the calendar picker Today button
+      if (!/\d/.test((yearEl.value || "").trim())) {
+        const iconBtn = wrapper.querySelector('[data-automation-id="dateIcon"], button[aria-label*="Calendar" i]') ||
+          container?.querySelector('[data-automation-id="dateIcon"], button[aria-label*="Calendar" i]');
+        if (iconBtn && isVisible(iconBtn)) {
+          iconBtn.click();
+          await sleep(250);
+          const todayBtn = document.querySelector('[data-automation-id="datePickerSelectedToday"], [data-automation-id="datePickerDay"][aria-current="date"], button[aria-current="date"]');
+          if (todayBtn && isVisible(todayBtn)) {
+            todayBtn.click();
+            await sleep(150);
+          }
+        }
+      }
+      filled++;
+    };
+
+    for (const w of wrappers) {
+      await tryFillWrapper(w);
+    }
+
+    // Fallback when dateSection inputs exist without a dateInputWrapper
+    const looseDays = Array.from(document.querySelectorAll('[data-automation-id="dateSectionDay-input"], input[aria-label="Day"]')).filter(isVisible);
+    for (const dayEl of looseDays) {
+      const container = dayEl.closest('[data-automation-id^="formField-"], fieldset, div');
+      if (container) await tryFillWrapper(container);
+    }
+
+    return filled;
+  }
+
   async function runSinglePass(profile, options = {}) {
     let filledCount = 0;
     const filledFields = [];
@@ -945,14 +1081,47 @@
     // Clear prior missing highlights
     document.querySelectorAll(`.${HIGHLIGHT_CLASS}`).forEach(el => el.classList.remove(HIGHLIGHT_CLASS));
 
-    // 1. Checkboxes (GDPR, Privacy Policy, Signature, Jury Waiver)
+    // 0. Workday segmented current-date inputs (e.g. Form CC-305 Disability Sign-Off Date *)
+    const workdayDatesFilled = await fillWorkdayCurrentDateInputs();
+    if (workdayDatesFilled > 0) {
+      filledCount += workdayDatesFilled;
+      filledFields.push("Date (today)");
+    }
+
+    // 1. Checkboxes (GDPR, Privacy Policy, Signature, Jury Waiver — including visually-hidden Ashby checkboxes wrapped in <label>)
+    const getCheckboxClickTarget = (cb) => {
+      if (isVisible(cb)) return cb;
+      if (cb.id) {
+        const lbl = document.querySelector(`label[for="${CSS.escape(cb.id)}"]`);
+        if (lbl && isVisible(lbl)) return lbl;
+      }
+      const wrapped = cb.closest("label");
+      if (wrapped && isVisible(wrapped)) return wrapped;
+      const parent = cb.parentElement;
+      if (parent && isVisible(parent) && parent.querySelectorAll('input[type="checkbox"]').length === 1) {
+        return parent;
+      }
+      return null;
+    };
+
     const checkboxes = Array.from(document.querySelectorAll('input[type="checkbox"], [role="checkbox"]'));
     for (const cb of checkboxes) {
       if (cb.disabled || isInChrome(cb)) continue;
-      const lbl = getFieldLabel(cb);
-      const cbVisible = isVisible(cb) || (cb.id && isVisible(document.querySelector(`label[for="${CSS.escape(cb.id)}"]`)));
-      if (!cbVisible) continue;
-      const req = isFieldRequired(cb, lbl);
+      const clickTarget = getCheckboxClickTarget(cb);
+      if (!clickTarget) continue;
+      let lbl = getFieldLabel(cb);
+      // Include surrounding field heading (e.g. Ashby "I have read and agree to <Company>'s Applicant Privacy Notice*" above "[ ] I agree")
+      const entryContainer = cb.closest('.ashby-application-form-field-entry, [data-automation-id^="formField-"], fieldset, .form-group, .iCIMS_FieldRow');
+      if (entryContainer && (!lbl || lbl.length <= 20)) {
+        const heading = entryContainer.querySelector('label, legend, h3, h4, [class*="questionTitle" i], [class*="fieldLabel" i]');
+        if (heading && !heading.contains(cb)) {
+          const hText = clean(heading.innerText);
+          if (hText && hText.length <= 400 && (!lbl || !hText.toLowerCase().includes(lbl.toLowerCase()))) {
+            lbl = lbl ? `${hText} ${lbl}` : hText;
+          }
+        }
+      }
+      const req = isFieldRequired(cb, lbl) || Boolean(entryContainer && /\*/.test(lbl));
       const ans = M.answerForQuestion(profile, lbl, {
         type: "checkbox",
         id: cb.id,
@@ -966,12 +1135,15 @@
 
       if (ans === "Yes") {
         if (!checked) {
-          cb.click();
+          clickTarget.click();
+          if (isNative && !cb.checked) {
+            cb.click();
+          }
           if (isNative && !cb.checked) {
             cb.checked = true;
+            cb.dispatchEvent(new Event("input", { bubbles: true }));
+            cb.dispatchEvent(new Event("change", { bubbles: true }));
           }
-          cb.dispatchEvent(new Event("input", { bubbles: true }));
-          cb.dispatchEvent(new Event("change", { bubbles: true }));
           filledCount++;
           filledFields.push(lbl || cb.id || "Checkbox");
         } else if (cb.id === "accept_gdpr" || /gdpr|privacy/i.test(cb.id || "")) {
@@ -980,7 +1152,7 @@
           cb.dispatchEvent(new Event("change", { bubbles: true }));
         }
       } else if (req && !checked) {
-        cb.classList.add(HIGHLIGHT_CLASS);
+        (clickTarget || cb).classList.add(HIGHLIGHT_CLASS);
         const q = lbl || cb.id || "Required checkbox";
         tagWatchQuestion(cb, q);
         unansweredRequired.push(q);
@@ -1312,7 +1484,7 @@
   });
 
   // Known job / ATS portals where auto-filling login & create-account forms is safe
-  const JOB_PORTAL_HOST_RE = /(?:icims\.com|myworkdayjobs\.com|workday\.com|greenhouse\.io|ashbyhq\.com|lever\.co|dropbox\.jobs|smartrecruiters\.com|workable\.com|bamboohr\.com|jobvite\.com|rippling\.com|taleo\.net|successfactors\.com|ultipro\.com|ukg\.net|dayforcehcm\.com|paylocity\.com|paycomonline\.net|brassring\.com|avature\.net|breezy\.hr|recruitee\.com|jazzhr\.com|dice\.com|ziprecruiter\.com|remotesource\.com)/i;
+  const JOB_PORTAL_HOST_RE = /(?:icims\.com|myworkdayjobs\.com|workday\.com|greenhouse\.io|ashbyhq\.com|lever\.co|dropbox\.jobs|smartrecruiters\.com|workable\.com|bamboohr\.com|jobvite\.com|rippling\.com|taleo\.net|successfactors\.com|ultipro\.com|ukg\.net|dayforcehcm\.com|paylocity\.com|paycomonline\.net|brassring\.com|avature\.net|breezy\.hr|recruitee\.com|jazzhr\.com|applytojob\.com|pinpointhq\.com|workatastartup\.com|builtin\.com|ziprecruiter\.com|remotesource\.com)/i;
 
   function isKnownJobPortalFrame() {
     const url = window.location.href || "";
@@ -1803,7 +1975,10 @@
   function isLikelyJobApplicationPage() {
     const host = window.location.hostname.toLowerCase();
     const url = window.location.href.toLowerCase();
-    if (JOB_PORTAL_HOST_RE.test(host + url) || /linkedin\.com\/jobs/i.test(host + url)) {
+    if (/(?:^|\.)(?:dice\.com|linkedin\.com)$/i.test(host)) {
+      return false;
+    }
+    if (JOB_PORTAL_HOST_RE.test(host + url)) {
       return true;
     }
     if (document.querySelector('#icims_content_iframe, iframe[name="icims_content_iframe"], #enterEmailForm')) {
