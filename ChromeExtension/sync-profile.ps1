@@ -54,8 +54,9 @@ foreach ($rawLine in $lines) {
                 }
             }
             $workHistory += $item
+            continue
         }
-        continue
+        $inWorkHistory = $false
     }
 
     $body = $line.Substring(2)

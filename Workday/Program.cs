@@ -2513,13 +2513,35 @@ internal static class Program
                 }
                 Console.WriteLine($"  Syncing Workday Work Experience entries to match tailored resume (pass {pass}/{MaxSyncPasses})...");
 
-                // 1. Delete extra garbage panels parsed by Workday autofill.
+                // 1. Delete bogus/split panels parsed by Workday autofill (e.g. bullet headings like
+                // "Cloud Microservices Systems" parsed as a separate employer with blank title/unrecognized company)
+                // BEFORE trimming trailing extra panels, so real employers stay aligned in order.
                 for (var guard = 0; guard < 12 && await panels.CountAsync() > expectedRoles.Count; guard++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var currentCount = await panels.CountAsync();
-                    var lastPanel = panels.Nth(currentCount - 1);
-                    var deleteBtn = lastPanel.Locator("[data-automation-id='panel-set-delete-button'], button:has-text('Delete')");
+                    var deleteIndex = -1;
+                    for (var idx = 0; idx < currentCount; idx++)
+                    {
+                        var candidatePanel = panels.Nth(idx);
+                        var candTitle = await ReadPanelInputValueAsync(candidatePanel, "[data-automation-id='jobTitle'], input[name='jobTitle'], [data-automation-id='formField-jobTitle'] input");
+                        var candCompany = await ReadPanelInputValueAsync(candidatePanel, "[data-automation-id='company'], input[name='companyName'], input[name='company'], [data-automation-id='formField-company'] input, [data-automation-id='formField-companyName'] input");
+                        var matchesAnyExpectedCompany = expectedRoles.Any(r => CompaniesLooselyMatch(candCompany, r.Company));
+                        if (!matchesAnyExpectedCompany && (string.IsNullOrWhiteSpace(candTitle) || !string.IsNullOrWhiteSpace(candCompany)))
+                        {
+                            deleteIndex = idx;
+                            Console.WriteLine($"    Removing bogus split Workday panel #{idx + 1} (Company='{candCompany}', Title='{candTitle}').");
+                            break;
+                        }
+                    }
+
+                    if (deleteIndex < 0)
+                    {
+                        deleteIndex = currentCount - 1;
+                    }
+
+                    var targetPanel = panels.Nth(deleteIndex);
+                    var deleteBtn = targetPanel.Locator("[data-automation-id='panel-set-delete-button'], button:has-text('Delete')");
                     if (await deleteBtn.CountAsync() == 0)
                     {
                         break;
@@ -2644,7 +2666,7 @@ internal static class Program
                     if (!string.IsNullOrWhiteSpace(description))
                     {
                         var actualDesc = await ReadPanelInputValueAsync(panel, descSel);
-                        if (string.IsNullOrWhiteSpace(actualDesc))
+                        if (!DescriptionMatchesRole(actualDesc, role))
                         {
                             await FillPanelInputAsync(panel, descSel, description);
                         }
@@ -2811,9 +2833,9 @@ internal static class Program
             }
 
             var actualDesc = await ReadPanelInputValueAsync(panel, "[data-automation-id='description'], textarea[data-automation-id='description'], textarea");
-            if (string.IsNullOrWhiteSpace(actualDesc) && role.Bullets.Count > 0)
+            if (role.Bullets.Count > 0 && !DescriptionMatchesRole(actualDesc, role))
             {
-                mismatches.Add($"Work Experience {i + 1}: Role Description is blank.");
+                mismatches.Add($"Work Experience {i + 1}: Role Description is blank or missing bullets from tailored resume.");
             }
         }
 
@@ -3115,6 +3137,46 @@ internal static class Program
 
         var joined = string.Join("\n", lines);
         return joined.Length <= 1900 ? joined : joined[..1897] + "...";
+    }
+
+    private static bool CompaniesLooselyMatch(string? actual, string? expected)
+    {
+        var a = Regex.Replace(actual ?? "", @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
+        var e = Regex.Replace(expected ?? "", @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(e))
+        {
+            return false;
+        }
+        var eBase = Regex.Replace((expected ?? "").Split('(')[0], @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
+        return a == e || a.Contains(e, StringComparison.Ordinal) || e.Contains(a, StringComparison.Ordinal) ||
+               (eBase.Length >= 3 && (a.Contains(eBase, StringComparison.Ordinal) || eBase.Contains(a, StringComparison.Ordinal)));
+    }
+
+    private static bool DescriptionMatchesRole(string? actualDesc, TailoredExperienceRole role)
+    {
+        if (role.Bullets is null || role.Bullets.Count == 0)
+        {
+            return true;
+        }
+        var normActual = Regex.Replace(actualDesc ?? "", @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(normActual))
+        {
+            return false;
+        }
+        foreach (var bullet in role.Bullets)
+        {
+            var normText = Regex.Replace(bullet.Text ?? "", @"[^\p{L}\p{N}]+", " ").Trim().ToLowerInvariant();
+            if (normText.Length < 12)
+            {
+                continue;
+            }
+            var probe = normText.Length <= 42 ? normText : normText[..42].Trim();
+            if (!normActual.Contains(probe, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static bool NormalizedTextEquals(string? a, string? b)

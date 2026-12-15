@@ -346,6 +346,55 @@ async Task HandleRequestAsync(HttpListenerContext ctx, CancellationToken cancell
             return;
         }
 
+        if (string.Equals(req.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase) && path == "/answers")
+        {
+            using var reader = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8);
+            var body = await reader.ReadToEndAsync(cancellationToken);
+            var input = JsonSerializer.Deserialize<LearnAnswerRequest>(body, jsonOptions) ?? new LearnAnswerRequest();
+            var question = (input.Question ?? "").Trim();
+            var answer = (input.Answer ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(question) || string.IsNullOrWhiteSpace(answer))
+            {
+                await WriteJsonAsync(res, 400, new { ok = false, saved = false, error = "Both question and answer are required." });
+                return;
+            }
+
+            if (!PersonalProfile.ShouldSaveAnswerToPersonalMarkdown(question, answer))
+            {
+                await WriteJsonAsync(res, 200, new
+                {
+                    ok = true,
+                    saved = false,
+                    reason = "Filtered by safety policy (sensitive, transient, or non-reusable prompt)."
+                });
+                return;
+            }
+
+            var liveProfile = File.Exists(personalPath) ? await PersonalProfile.LoadAsync(personalPath) : profile;
+            if (liveProfile is null)
+            {
+                await WriteJsonAsync(res, 404, new { ok = false, saved = false, error = "personal.md not found." });
+                return;
+            }
+
+            var saved = await liveProfile.SaveLearnedAnswerAsync(question, answer);
+            if (saved)
+            {
+                profile = liveProfile;
+                var cleanKey = PersonalProfile.SanitizeQuestionKeyForMarkdown(question);
+                Console.WriteLine($"[Learned Answer] Saved to personal.md: '{cleanKey}' => '{answer}'");
+            }
+
+            await WriteJsonAsync(res, 200, new
+            {
+                ok = true,
+                saved,
+                question = PersonalProfile.SanitizeQuestionKeyForMarkdown(question),
+                answer
+            });
+            return;
+        }
+
         if (string.Equals(req.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase) && path == "/tailor")
         {
             using var reader = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8);
@@ -553,4 +602,11 @@ sealed class RecordAccountRequest
 {
     public string? Url { get; set; }
     public string? Email { get; set; }
+}
+
+sealed class LearnAnswerRequest
+{
+    public string? Question { get; set; }
+    public string? Answer { get; set; }
+    public string? Url { get; set; }
 }

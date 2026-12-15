@@ -756,6 +756,99 @@ async function recordRegisteredAccountOnBridge(url) {
   }
 }
 
+function sanitizeLearnedQuestion(raw) {
+  let q = String(raw || "")
+    .replace(/\r?\n/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/[*✱]+/g, "")
+    .replace(/\b(?:select\s+one(?:\s+required)?|please\s+select|required)\s*$/i, "")
+    .trim();
+  q = q.replace(/:\s*$/, "").trim();
+  return q;
+}
+
+function shouldSaveManualAnswer(question, answer) {
+  const q = sanitizeLearnedQuestion(question);
+  const a = String(answer || "").replace(/\s+/g, " ").trim();
+  if (!q || !a || q.length < 4 || q.length > 240 || a.length > 260) return false;
+  if (/^(?:select|select one|please select|choose|none selected|loading)$/i.test(a)) return false;
+
+  // Block sensitive, security, CAPTCHA, anti-bot, and transient work-history/date prompts
+  const blockedQuestionRe = /\b(?:password|passcode|secret|pin\b|ssn|social\s+security|credit\s+card|bank\s+account|routing\s+number|verification\s+code|security\s+code|one[\s-]?time|otp\b|captcha|confirm\s+you(?:'re|\s+are)\s+(?:a\s+)?human|i\s+am\s+a\s+human|automated\s+applicant|bot\s+check|select\s+the\s+word|date\s+of\s+birth|birth\s*date|signature|today'?s\s+date|job\s+title|company\s+name|role\s+description)\b/i;
+  if (blockedQuestionRe.test(q)) return false;
+  if (/^(?:from|to|month|year|day|first\s+name|last\s+name|email|phone|address|city|state|zip|postal\s+code)$/i.test(q)) return false;
+  if (/^\d{6,8}$/.test(a) && /code|verify|token/i.test(q)) return false;
+  return true;
+}
+
+async function saveLearnedManualAnswer(question, answer, url = "", tabId = null) {
+  const storedOpts = await chrome.storage.local.get(["autoLearnAnswers", "learnedAnswers"]);
+  if (storedOpts.autoLearnAnswers === false) {
+    return { ok: true, saved: false, disabled: true };
+  }
+
+  const cleanQ = sanitizeLearnedQuestion(question);
+  const cleanA = String(answer || "").replace(/\s+/g, " ").trim();
+  if (!shouldSaveManualAnswer(cleanQ, cleanA)) {
+    return { ok: true, saved: false, filtered: true };
+  }
+
+  const map = storedOpts.learnedAnswers && typeof storedOpts.learnedAnswers === "object"
+    ? { ...storedOpts.learnedAnswers }
+    : {};
+
+  const normKey = cleanQ.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  let existingKey = null;
+  for (const k of Object.keys(map)) {
+    if (k.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === normKey) {
+      existingKey = k;
+      break;
+    }
+  }
+  if (existingKey && map[existingKey] === cleanA) {
+    return { ok: true, saved: false, unchanged: true };
+  }
+  if (existingKey && existingKey !== cleanQ) {
+    delete map[existingKey];
+  }
+  map[cleanQ] = cleanA;
+  await chrome.storage.local.set({ learnedAnswers: map });
+
+  // Also sync permanently into personal.md via ResumeTailorBridge if online
+  let syncedToPersonalMd = false;
+  try {
+    const resp = await fetch(`${BRIDGE_BASE_URL}/answers`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question: cleanQ, answer: cleanA, url })
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      syncedToPersonalMd = Boolean(data?.saved);
+    }
+  } catch {
+    // Offline — still saved in chrome.storage.local.learnedAnswers for immediate reuse
+  }
+
+  if (tabId != null) {
+    const shortQ = cleanQ.length > 26 ? `${cleanQ.slice(0, 26)}…` : cleanQ;
+    await setTopHudStatus(
+      tabId,
+      syncedToPersonalMd ? "Saved to personal.md ✓" : "Answer saved ✓",
+      `Learned for future jobs:\n${cleanQ} => ${cleanA}${syncedToPersonalMd ? "\n(Synced to personal.md)" : "\n(Saved in Chrome; start bridge to sync to personal.md)"}`
+    );
+  }
+
+  return {
+    ok: true,
+    saved: true,
+    syncedToPersonalMd,
+    question: cleanQ,
+    answer: cleanA,
+    totalLearned: Object.keys(map).length
+  };
+}
+
 // Messages from popup.js or content.js
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== "object") return false;
@@ -904,6 +997,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === "JA_TRIGGER_SCOUT") {
     triggerBridgeScoutRun(msg.platforms || null)
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (msg.type === "JA_LEARN_ANSWER") {
+    saveLearnedManualAnswer(msg.question, msg.answer, msg.url || sender?.tab?.url || "", sender?.tab?.id ?? null)
       .then(res => sendResponse(res))
       .catch(err => sendResponse({ ok: false, error: String(err) }));
     return true;

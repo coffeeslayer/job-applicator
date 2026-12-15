@@ -308,7 +308,7 @@ public sealed record PersonalProfile(
         // so long legal disclosures that mention "email address", "phone", "state", etc. always answer Yes.
         if (Regex.IsMatch(
                 normalized,
-                @"\b(?:i\s+(?:hereby\s+)?acknowledge\s+that\s+i\s+have\s+read|i\s+(?:hereby\s+)?(?:acknowledge|agree|certify|confirm)\s+(?:and\s+(?:agree|understand)\s+)?(?:to\s+)?(?:the\s+)?(?:above|these|this)|by\s+checking\s+(?:the\s+|this\s+)?box|checking\s+the\s+checkbox\s+above\s+is\s+equivalent\s+to\s+a\s+handwritten\s+signature|terms\s+and\s+conditions|terms\s+of\s+use|privacy\s+policy\s+and\s+terms|applicant\s+(?:notices|acknowledgements?)|electronic\s+acknowledgements?|please\s+review\s+and\s+acknowledge|read\s+and\s+understood\s+the\s+above)\b",
+                @"\b(?:i\s+(?:hereby\s+)?acknowledge\s+that\s+i\s+have\s+read|i\s+(?:hereby\s+)?(?:acknowledge|agree|certify|confirm)\s+(?:and\s+(?:agree|understand)\s+)?(?:to\s+)?(?:the\s+)?(?:above|these|this)|by\s+checking\s+(?:the\s+|this\s+)?box|checking\s+the\s+checkbox\s+above\s+is\s+equivalent\s+to\s+a\s+handwritten\s+signature|terms\s+and\s+conditions|terms\s+of\s+use|privacy\s+policy\s+and\s+terms|applicant\s+privacy\s+notice|candidate\s+privacy\s+notice|use\s+artificial\s+intelligence|use\s+of\s+ai|withdraw\s+your\s+consent|applicant\s+(?:notices|acknowledgements?)|electronic\s+acknowledgements?|please\s+review\s+and\s+acknowledge|read\s+and\s+understood\s+the\s+above)\b",
                 RegexOptions.IgnoreCase) &&
             !Regex.IsMatch(normalized, @"^\s*(?:electronic\s+)?signature\s*$", RegexOptions.IgnoreCase) &&
             !normalized.StartsWith("what is your", StringComparison.OrdinalIgnoreCase) &&
@@ -331,7 +331,7 @@ public sealed record PersonalProfile(
             normalized.Equals("phone type", StringComparison.OrdinalIgnoreCase) ||
             normalized.Equals("device type", StringComparison.OrdinalIgnoreCase))
         {
-            return AdditionalEntries?.GetValueOrDefault("phone device type") ?? "Home";
+            return AdditionalEntries?.GetValueOrDefault("phone device type") ?? "Mobile";
         }
         if ((normalized.Equals("phone", StringComparison.OrdinalIgnoreCase) ||
              normalized.Contains("phone number", StringComparison.OrdinalIgnoreCase) ||
@@ -384,6 +384,13 @@ public sealed record PersonalProfile(
         {
             return PostalCode;
         }
+        if (Regex.IsMatch(
+                normalized,
+                @"\b(?:cuba|iran|north\s+korea|syria|crimea|luhansk|donetsk|sanctioned\s+countr|embargoed\s+countr|ofac)\b",
+                RegexOptions.IgnoreCase))
+        {
+            return "No";
+        }
         if (normalized.Contains("country", StringComparison.OrdinalIgnoreCase) &&
             !normalized.Contains("authorized to work", StringComparison.OrdinalIgnoreCase) &&
             !normalized.Contains("authorization to work", StringComparison.OrdinalIgnoreCase) &&
@@ -433,6 +440,9 @@ public sealed record PersonalProfile(
         }
         if (normalized.StartsWith("current job title", StringComparison.OrdinalIgnoreCase) ||
             normalized.StartsWith("current title", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("current or most recent job title", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("current or most recent title", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("most recent job title", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("most recent title", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("title held", StringComparison.OrdinalIgnoreCase) ||
             normalized.Equals("current role", StringComparison.OrdinalIgnoreCase) ||
@@ -686,14 +696,17 @@ public sealed record PersonalProfile(
         if ((!normalized.Contains("referred by", StringComparison.OrdinalIgnoreCase) &&
              !normalized.Contains("related to", StringComparison.OrdinalIgnoreCase) &&
              !normalized.Contains("relative", StringComparison.OrdinalIgnoreCase) &&
-             (Regex.IsMatch(normalized, @"\b(ex|former|prior|previous|current)\b(?:\s+\w+){0,3}\s+\bemployee\b", RegexOptions.IgnoreCase) ||
+             !normalized.Contains("i currently work here", StringComparison.OrdinalIgnoreCase) &&
+             (Regex.IsMatch(normalized, @"\b(ex|former|prior|previous|current)\b(?:\s+\w+){0,12}\s+\b(?:employee|employees|contractor|worker|intern|associate|team\s+member)\b", RegexOptions.IgnoreCase) ||
               Regex.IsMatch(normalized, @"\bcurrently\s+(?:an?\s+)?(?:employee|contractor|worker)\b", RegexOptions.IgnoreCase))) ||
             ((normalized.Contains("employed at", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("employed by", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("employed with", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("work at", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("worked at", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("work for", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("worked for", StringComparison.OrdinalIgnoreCase) ||
+              normalized.Contains("worked with", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("previously employed", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("previously been employed", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("currently performing work", StringComparison.OrdinalIgnoreCase)) &&
@@ -778,6 +791,11 @@ public sealed record PersonalProfile(
             normalized.Contains("noncompetition", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("non solicitation", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("nonsolicitation", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("non disclosure", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("nondisclosure", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("non interference", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("fair competition", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("restriction on your activities", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("restrictive covenant", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("other agreement", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("restrict your employment", StringComparison.OrdinalIgnoreCase) ||
@@ -818,12 +836,15 @@ public sealed record PersonalProfile(
         }
         if (normalized.Contains("served in the u s armed forces", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("employed by any u s federal", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("government employer in the past five years", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("employed by a government entity", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("government entity", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("government agency", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("government employer", StringComparison.OrdinalIgnoreCase) ||
             (normalized.Contains("armed forces", StringComparison.OrdinalIgnoreCase) &&
              (normalized.Contains("past five", StringComparison.OrdinalIgnoreCase) ||
               normalized.Contains("past 5", StringComparison.OrdinalIgnoreCase))))
         {
-            return RecentGovernmentEmployment;
+            return RecentGovernmentEmployment ?? "No";
         }
         if ((normalized.Contains("blog post", StringComparison.OrdinalIgnoreCase) ||
              ContainsWord(normalized, "article") ||
@@ -912,7 +933,7 @@ public sealed record PersonalProfile(
         }
         if (normalized.Contains("sexual orientation", StringComparison.OrdinalIgnoreCase))
         {
-            return SexualOrientation;
+            return SexualOrientation ?? "I don't wish to answer";
         }
         if (normalized.Contains("transgender", StringComparison.OrdinalIgnoreCase))
         {

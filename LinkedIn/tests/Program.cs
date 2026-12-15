@@ -737,7 +737,7 @@ static class AnswerMatcherTests
 
         Equal("LinkedIn", profile.AnswerForQuestion("How did you learn about this position?"));
         Equal("LinkedIn", profile.AnswerForQuestion("How did you learn about Aledade?"));
-        Equal("$180,000", profile.AnswerForQuestion("What is your desired compensation for this position?"));
+        Equal("$180,000", profile.AnswerForQuestion("What is your desired annual compensation for this role?"));
 
         Equal("Yes", profile.AnswerForQuestion("Data Protection Notice *"));
         Equal("Yes", profile.AnswerForQuestion("Corelight uses Tofu, a third-party fraud detection platform, to identify potential application fraud or identity misrepresentation. By selecting Acknowledge and submitting your application, you agree to Corelight's use of Tofu."));
@@ -758,7 +758,7 @@ static class AnswerMatcherTests
         Equal("Smith", profile.AnswerForQuestion("Please enter your preferred Last Name/Surname (only enter your preferred Last Name/Surname)*"));
         Equal("Jonathon", profile.AnswerForQuestion("Preferred Name *"));
         Equal("Jonathon", profile.AnswerForQuestion("What is your preferred name?"));
-        Equal("Jonathon", profile.AnswerForQuestion("Preferred First Name *"));
+        Equal("Jon", profile.AnswerForQuestion("Preferred First Name *"));
         Equal(true, PersonalProfile.IsReferralSourceQuestion("How did you first learn about Affirm as an employer? *"));
         Equal(true, PersonalProfile.IsReferralSourceQuestion("How did you hear about us?"));
         Equal(true, PersonalProfile.IsReferralSourceQuestion("Where did you find this role?"));
@@ -829,7 +829,7 @@ static class AnswerMatcherTests
         Equal("Yes", profile.AnswerForQuestion("Is TypeScript your primary programming language?"));
         Equal("Yes", profile.AnswerForQuestion("Is C# your main programming language?"));
         Equal("Navarre, FL 32566", profile.AnswerForQuestion("Where are you currently based?*"));
-        Equal("Navarre, FL", profile.AnswerForQuestion("Location (City)*"));
+        Equal("Navarre", profile.AnswerForQuestion("Location (City)*"));
         Equal("Navarre, FL", profile.AnswerForQuestion("Location (City)*\nLocate me"));
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Navarre, FL", "Navarre, Florida, United States"));
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Navarre, FL", "Navarre, FL, USA"));
@@ -843,7 +843,10 @@ static class AnswerMatcherTests
         Equal("Yes", profile.AnswerForQuestion("I hereby acknowledge that I have read and understood the above notices, terms and conditions.*"));
         Equal("Yes", profile.AnswerForQuestion("Terms and Conditions Applicant Notices ... I understand and agree that I will receive all communications regarding this application electronically at the personal email address I have provided ... I hereby acknowledge that I have read and understood the above notices, terms and conditions.*"));
         Equal("Yes", profile.AnswerForQuestion("Terms and Conditions By checking the box below, I agree to the above Terms of Use.*"));
-        Equal("Home", profile.AnswerForQuestion("Phone Device Type*"));
+        Equal("Mobile", profile.AnswerForQuestion("Phone Device Type*"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Mobile", "Mobile"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Mobile", "Home Cellular"));
+        Equal(true, ExternalApplicationFormAssistant.AnswersEqual("Mobile", "Cell"));
         Equal("United States of America (+1)", profile.AnswerForQuestion("Country Phone Code*"));
         Equal("padre.de.ethan@gmail.com", profile.AnswerForQuestion("Email Address*"));
         Equal(true, ExternalApplicationFormAssistant.AnswersEqual("I am not a veteran", profile.AnswerForQuestion("Please select the veteran status which most accurately describes how you identify yourself.*") ?? ""));

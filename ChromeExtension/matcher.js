@@ -95,8 +95,9 @@
             }
           }
           workHistory.push(item);
+          continue;
         }
-        continue;
+        inWorkHistory = false;
       }
 
       const body = line.slice(2);
@@ -150,7 +151,7 @@
       initials,
       email: read("Email"),
       phone: read("Phone"),
-      phoneType: read("Phone Device Type") || "Home",
+      phoneType: read("Phone Device Type") || "Mobile",
       countryPhoneCode: read("Country Phone Code") || "United States of America (+1)",
       street: read("Address Line 1", "Street address", "Address"),
       city: city || "Navarre",
@@ -176,9 +177,12 @@
       race: read("Race/Ethnicity") || "White (Not Hispanic or Latino)",
       gender: read("Gender") || "Male",
       pronouns: read("Pronouns") || "He/Him",
+      sexualOrientation: read("Sexual orientation") || "I don't wish to answer",
       disabilityStatus: read("Disability status") || "I don't wish to answer",
       referralSource: read("Referral source", "How did you learn about") || "LinkedIn",
       areaOfExpertise: read("Area of Expertise") || "Engineering-Software",
+      currentEmployer: read("Current or most recent employer", "Current employer", "Company name") || "RSAC",
+      currentJobTitle: read("Current or most recent job title", "What is your current/most recent job title?", "Current job title") || "Software Engineer",
       travelPercent: read("What percentage of travel are you willing to consider?") || "0%",
       relocate: read("Are you open to relocating?") || "No",
       read
@@ -243,7 +247,8 @@
     }
 
     if (
-      /\b(?:i hereby acknowledge|i certify that|at will|truthful|true complete and accurate|acknowledge that i have read|jury waiver|drug screen|drug test|background check|perform the essential|perform the duties|with or without accommodation)\b/.test(n)
+      /\b(?:i hereby acknowledge|i certify that|at will|truthful|true complete and accurate|acknowledge that i have read|jury waiver|drug screen|drug test|background check|perform the essential|perform the duties|with or without accommodation|use of ai|use artificial intelligence|artificial intelligence ai|automated decision|withdraw your consent|applicant privacy notice|candidate privacy notice|privacy notice|consent to the use)\b/.test(n) &&
+      !/\b(?:opt out|do not consent|decline)\b/.test(n)
     ) {
       return "Yes";
     }
@@ -288,7 +293,11 @@
     if (/\b(?:phone country code|country phone code|country code)\b/.test(n) || idName.includes("countrycode") || idName === "rcf3601") {
       return profile.countryPhoneCode;
     }
-    if (/\b(?:phone device type|phone type|device type)\b/.test(n) || idName.includes("phonetype")) {
+    if (/\b(?:phone device type|phone type|device type)\b/.test(n) ||
+        idName.includes("phonetype") ||
+        idName.includes("phone device") ||
+        idName.includes("phonedevice") ||
+        idName.includes("devicetype")) {
       return profile.phoneType;
     }
     if (
@@ -362,12 +371,13 @@
       return "N/A";
     }
 
-    // 9. Work Authorization, Citizenship, Sponsorship, Age
-    if (/\b(?:18 years|at least 18|over 18)\b/.test(n)) return "Yes";
+    // 9. Work Authorization, Citizenship, Sponsorship, Age, OFAC/Sanctioned Countries
+    if (/\b(?:cuba|iran|north korea|syria|crimea|luhansk|donetsk|sanctioned countr|embargoed countr|ofac)\b/.test(n)) return "No";
+    if (/\b(?:18 years|at least 18|over 18|18 or older|legal age to work|age of majority)\b/.test(n)) return "Yes";
     if (/\b(?:work permit|if not 18)\b/.test(n)) return "Not Applicable";
     if (/\b(?:opt|optional practical training)\b/.test(n)) return "N/A";
-    if (/\b(?:sponsorship|visa transfer|h 1b|immigration sponsorship|require employer support)\b/.test(n)) return "No";
-    if (/\b(?:authorized to work|legally authorized|eligible to work|u s citizen|us citizen|u s person|us person|citizenship status|proof of u s citizenship|work authorization)\b/.test(n)) {
+    if (/\b(?:sponsorship|visa transfer|h 1b|immigration sponsorship|immigration support|require employer support|require.*support.*work)\b/.test(n)) return "No";
+    if (/\b(?:authorized to work|legally authorized|eligible to work|legally permitted to work|right to work|u s citizen|us citizen|u s person|us person|citizenship status|proof of u s citizenship|work authorization)\b/.test(n)) {
       if (/\bcitizenship status\b/.test(n) || idName.includes("visastatus")) return "US Citizen";
       return "Yes";
     }
@@ -395,17 +405,20 @@
     }
 
     // 11. Prior employment, Relatives, Non-compete, Gov/Military, Separation, Background
-    if (/\b(?:non compete|non solicitation|restrictive covenant|employment obligations)\b/.test(n)) return "No";
-    if (/\b(?:involuntarily separated|resigned in lieu)\b/.test(n)) return "No";
+    if (/\b(?:non ?compet\w*|non ?solicit\w*|non ?disclos\w*|non ?interference|fair competition|restrictive covenant|restriction on your activities|employment obligations|bound by.*agreement|conflict of interest)\b/.test(n)) return "No";
+    if (/\b(?:involuntarily separated|resigned in lieu|terminated for cause|debarred|excluded from.*(?:federal|healthcare|medicare|medicaid)|oig)\b/.test(n)) return "No";
     if (/\b(?:if yes please provide|if yes list names|if yes to the previous|if no please put|if no please answer)\b/.test(n)) return "not applicable";
     if (/\b(?:written discipline|not meeting minimum expectations)\b/.test(n)) return "N/A Not a current Team Member";
-    if (/\b(?:previously worked|worked for|ever been employed|currently employed by|current employee|former employee)\b/.test(n)) return "No";
-    if (/\b(?:relatives|family member|related to)\b/.test(n)) return "No";
-    if (/\b(?:executive branch|government employee|military personnel|federal government employee)\b/.test(n)) return "No";
-    if (/\b(?:pled guilty|convicted|arrested|criminal|civil action|intentional tort|breach of trust|money laundering|controlled substances|pretrial diversion|misappropriation|forfeited bond)\b/.test(n)) return "No";
+    if (/\b(?:government entity|government agency|government employer|employed by a government|employed by any.*government|federal state or local|executive branch|government employee|military personnel|federal government employee|public sector)\b/.test(n)) return "No";
+    if (!/\b(?:referred by|related to|relative|family member|i currently work here)\b/.test(n) &&
+        (/\b(?:previously worked|worked previously|ever worked|worked at|worked for|ever been employed|previously employed|previously been employed|currently employed|current employee|former employee|rehire)\b/.test(n) ||
+         /\b(?:current|former|ex|prior|previous)\b(?:\s+\w+){0,12}\s+\b(?:employee|employees|contractor|worker|intern|associate|team member)\b/.test(n))) return "No";
+    if (/\b(?:relatives?|family members?|related to|personal relationship)\b/.test(n) ||
+        /\b(?:close friends?|household)\b.*\b(?:employed|work(?:ing)?\s+(?:at|for))\b/.test(n)) return "No";
+    if (/\b(?:pled guilty|convicted|arrested|criminal|felony|misdemeanor|civil action|intentional tort|breach of trust|money laundering|controlled substances|pretrial diversion|misappropriation|forfeited bond|license.*revoked)\b/.test(n)) return "No";
     if (/\b(?:late arrivals|times disciplined|disciplinary)\b/.test(n)) return "0";
-    if (/\b(?:reliable internet|25 mbps|ethernet cable|hotspot)\b/.test(n)) return "Yes";
-    if (/\b(?:future job openings|email me about future)\b/.test(n)) return "No";
+    if (/\b(?:reliable internet|25 mbps|ethernet cable|hotspot|high speed internet|home office|comfortable working remote|willing to work remote)\b/.test(n)) return "Yes";
+    if (/\b(?:willing to commute|willing to work onsite|work onsite|in office|hybrid schedule|future job openings|email me about future)\b/.test(n)) return "No";
 
     // 12. Education
     if (/\b(?:highest level of education|degree)\b/.test(n)) return profile.degree;
@@ -414,19 +427,73 @@
     if (/\b(?:did you graduate|graduated)\b/.test(n)) return "Yes";
     if (/\bgpa\b/.test(n)) return profile.gpa;
 
+    if (/\b(?:current|most recent)\b.*\b(?:employer|company|organization)\b/.test(n) &&
+        !/\b(?:non compete|non solicitation|restrictive|agreement|previously|ever|worked|employed|contact|may we|supervisor|phone|address)\b/.test(n)) {
+      return profile.currentEmployer;
+    }
+    if (/\b(?:current|most recent)\b.*\b(?:job title|title|role|position)\b/.test(n) &&
+        !/\b(?:supervisor|manager|reference|target|desired|applying)\b/.test(n)) {
+      return profile.currentJobTitle;
+    }
+
     // 13. Experience years
+    if (/\b(?:years of (?:relevant )?(?:professional |work |software |engineering )?experience|total years of (?:professional )?experience|how many years of (?:relevant )?(?:professional )?experience)\b/.test(n) &&
+        !/\b(?:go\b|golang|rust|ruby|php|scala|kotlin|swift|ios|android|salesforce|sap|postgresql|postgres|azure openai|pre sales)\b/.test(n)) {
+      if (fieldMeta.isYesNo) return "Yes";
+      return "15+";
+    }
     if (/\b(?:18 20 years|12 years|5 years|3 5 years|cloud database|aws eks aurora|software engineering experience|related technology experience)\b/.test(n)) {
       if (fieldMeta.isYesNo) return "Yes";
       return "15";
     }
 
-    // 14. EEO (Gender, Race, Hispanic, Veteran, Disability, Pronouns)
+    // 14. EEO (Gender, Race, Hispanic, Veteran, Disability, Pronouns, Sexual Orientation)
+    if (/\b(?:sexual orientation)\b/.test(n)) return profile.sexualOrientation;
     if (/\b(?:pronouns)\b/.test(n)) return profile.pronouns;
     if (/\b(?:hispanic|latino)\b/.test(n) && !/\brace\b/.test(n)) return "No";
     if (/\b(?:race|ethnicity)\b/.test(n) || idName.includes("race")) return profile.race;
     if (/\b(?:gender|sex)\b/.test(n) && !/\b(?:transgender|sexual orientation)\b/.test(n)) return profile.gender;
     if (/\b(?:veteran)\b/.test(n) || idName.includes("veteran")) return profile.veteranStatus;
     if (/\b(?:disability)\b/.test(n) || idName.includes("disability")) return profile.disabilityStatus;
+
+    // 15. Loose fuzzy lookup against personal.md (Jaccard >= 0.55) for reworded questions
+    if (n && n.split(" ").length >= 4 && !/^\s*why\s+(?:do\s+you\s+want|are\s+you\s+interested|this\s+company|\w+\s*$)/.test(n)) {
+      const stop = new Set(["the", "a", "an", "to", "of", "in", "for", "on", "at", "by", "or", "and", "is", "are", "you", "your", "do", "does", "be", "with", "this", "that", "as", "from", "will", "have", "any"]);
+      const qTokens = new Set(n.split(" ").filter(t => t.length >= 2 && !stop.has(t)));
+      if (qTokens.size >= 3) {
+        let bestScore = 0;
+        let bestVal = null;
+        for (const [k, v] of profile.normMap.entries()) {
+          if (!v || k.split(" ").length < 4) continue;
+          if (/^\s*why\s+/.test(k)) continue;
+          const kTokens = new Set(k.split(" ").filter(t => t.length >= 2 && !stop.has(t)));
+          if (kTokens.size < 3) continue;
+          let inter = 0;
+          for (const t of qTokens) if (kTokens.has(t)) inter++;
+          const union = qTokens.size + kTokens.size - inter;
+          const score = union > 0 ? inter / union : 0;
+          if (score > bestScore) {
+            bestScore = score;
+            bestVal = v;
+          }
+        }
+        if (bestScore >= 0.55 && bestVal) {
+          return bestVal;
+        }
+      }
+    }
+
+    // 16. Loose Yes/No heuristic for choice controls (dropdowns, radios, toggles) so the user can review/override
+    if (fieldMeta.isYesNo || fieldMeta.isSelectLike || fieldMeta.type === "radio") {
+      if (/\b(?:high school|ged|bachelor|college degree|four year degree)\b/.test(n)) return "Yes";
+      if (/\b(?:within the last|have you ever|have you been|do you know anyone|are you currently employed by|are you subject to|do you have any (?:agreement|restriction|conflict))\b/.test(n)) {
+        return "No";
+      }
+      if (/^(?:do you have|are you able|are you comfortable|are you willing|can you|do you possess|do you hold|do you agree|do you consent)\b/.test(n) &&
+          !/\b(?:agreement|restriction|conflict|relative|family|sponsor|visa|relocat|commute|onsite|in office|hybrid|travel|criminal|convict|felony|debar|exclud|govern|former|previously)\b/.test(n)) {
+        return "Yes";
+      }
+    }
 
     return null;
   }
@@ -440,16 +507,16 @@
     const oNoApos = normalizeNoApostrophe(optionText);
     if (a === o || aNoApos === oNoApos) return true;
 
-    // Yes / Agree
+    // Yes / Agree / Consent
     if ((a === "yes" || a === "agree" || a === "true") &&
-        (o === "yes" || o.startsWith("yes ") || o === "i agree" || o === "agree" || o === "i confirm")) {
+        (o === "yes" || o.startsWith("yes ") || o === "i agree" || o === "agree" || o === "i confirm" || o === "i consent" || o.startsWith("i consent "))) {
       return true;
     }
 
     // No
     if (a === "no" &&
         !o.includes("identify as a veteran") &&
-        (o === "no" || o.startsWith("no ") || o.includes("never worked") || o.includes("not previously") || o.includes("not a veteran") || o.includes("not a protected veteran"))) {
+        (o === "no" || o.startsWith("no ") || o.includes("never worked") || o.includes("not previously") || o.includes("not a veteran") || o.includes("not a protected veteran") || o.includes("have not been employed") || o.includes("don t have an agreement") || o.includes("do not have an agreement") || o.includes("do not require"))) {
       return true;
     }
 
@@ -511,9 +578,17 @@
       return true;
     }
 
-    // Disability decline / Opt Out
-    if ((a.includes("dont wish to answer") || a.includes("do not want to answer") || a === "opt out") &&
-        (o.includes("do not want to answer") || o.includes("dont wish to answer") || o.includes("do not wish to answer") || o === "opt out" || o.includes("decline"))) {
+    // Decline / Prefer not to answer / Opt Out (use apostrophe-stripped text so "don't" matches "dont")
+    const isDeclineText = (txt) =>
+      txt.includes("dont wish to answer") ||
+      txt.includes("do not wish to answer") ||
+      txt.includes("do not want to answer") ||
+      txt.includes("dont want to answer") ||
+      txt.includes("prefer not to") ||
+      txt.includes("decline") ||
+      txt.includes("choose not to") ||
+      txt === "opt out";
+    if (isDeclineText(aNoApos) && isDeclineText(oNoApos)) {
       return true;
     }
 
@@ -522,6 +597,25 @@
 
     // Referral source (LinkedIn -> Internet - LinkedIn or LinkedIn or Job Board)
     if (a === "linkedin" && (o === "linkedin" || o.includes("linkedin"))) return true;
+
+    // Numeric years experience matching (e.g. "15+" -> "15+", "15+ years", "15 or more", "Over 15")
+    const rawA = String(answer || "").trim();
+    const rawO = String(optionText || "").trim();
+    if (/^15\+?$/.test(rawA)) {
+      if (/^(?:15\+|15\s*\+\s*years?|15\s+or\s+more(?:\s+years?)?|more\s+than\s+15(?:\s+years?)?|over\s+15(?:\s+years?)?)$/i.test(rawO)) {
+        return true;
+      }
+      if (/^(?:10\+|10\s*\+\s*years?|10\s*(?:-|to)\s*15(?:\s+years?)?)$/i.test(rawO) && !rawA.includes("+")) {
+        return true;
+      }
+    }
+
+    // Phone device type synonyms (Mobile <-> Mobile Phone / Cell / Cellular / Home Cellular)
+    if (/\b(?:phone|device)\b/i.test(question) &&
+        (a === "mobile" || a === "mobile phone" || a === "cell" || a === "cell phone" || a === "cellular" || a === "home cellular") &&
+        (o === "mobile" || o === "mobile phone" || o === "cell" || o === "cell phone" || o === "cellular" || o === "home cellular")) {
+      return true;
+    }
 
     // Month matching (January <-> Jan <-> 1)
     const mIdx = MONTHS_FULL.findIndex(m => m.toLowerCase() === a);

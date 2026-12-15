@@ -107,6 +107,11 @@
       </label>
 
       <label class="toggle-row">
+        <input type="checkbox" id="opt-auto-learn" checked />
+        <span>Auto-save manual answers for future applications (syncs to <code>personal.md</code>)</span>
+      </label>
+
+      <label class="toggle-row">
         <input type="checkbox" id="opt-fix-address" checked />
         <span>Fix resume-parsed address (override San Francisco, CA → Navarre, FL)</span>
       </label>
@@ -140,6 +145,7 @@
           <input type="file" id="file-import-md" accept=".md,.txt" hidden />
         </label>
         <button id="btn-reset-profile" class="btn-small btn-ghost">Use Bundled Default</button>
+        <button id="btn-clear-learned" class="btn-small btn-ghost" title="Clear answers learned in Chrome storage (does not delete personal.md)">Clear Learned</button>
       </div>
       <div id="profile-status" class="tiny-status"></div>
     </section>

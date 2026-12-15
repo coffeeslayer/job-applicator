@@ -1653,6 +1653,54 @@ public static class ExternalApplicationFormAssistant
                     }
 
                     if (matchingOptions.Count == 0 &&
+                        Regex.IsMatch(question, @"\b(?:phone\s*(?:device\s*)?type|device\s*type)\b", RegexOptions.IgnoreCase))
+                    {
+                        var phoneTypePriority = new[]
+                        {
+                            "mobile", "mobile phone", "cell", "cell phone", "home cellular", "cellular", "home", "home phone", "personal"
+                        };
+                        var visibleOpts = new List<(ILocator Locator, string Norm)>();
+                        for (var optionIndex = 0; optionIndex < await options.CountAsync(); optionIndex++)
+                        {
+                            var option = options.Nth(optionIndex);
+                            if (!await option.IsVisibleAsync())
+                            {
+                                continue;
+                            }
+                            var label = Regex.Replace(await option.InnerTextAsync(), @"\s+", " ").Trim();
+                            var norm = NormalizeOrdered(label);
+                            if (norm.Length > 0 && !IsPlaceholderOptionText(label))
+                            {
+                                visibleOpts.Add((option, norm));
+                            }
+                        }
+
+                        foreach (var candidate in phoneTypePriority)
+                        {
+                            var found = visibleOpts.FirstOrDefault(x => x.Norm == candidate);
+                            if (found.Locator is not null)
+                            {
+                                matchingOptions.Add(found.Locator);
+                                break;
+                            }
+                        }
+                        if (matchingOptions.Count == 0)
+                        {
+                            foreach (var candidate in phoneTypePriority)
+                            {
+                                var found = visibleOpts.FirstOrDefault(x =>
+                                    x.Norm.Contains(candidate, StringComparison.Ordinal) &&
+                                    !Regex.IsMatch(x.Norm, @"\b(?:work|office|business|fax|pager)\b"));
+                                if (found.Locator is not null)
+                                {
+                                    matchingOptions.Add(found.Locator);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (matchingOptions.Count == 0 &&
                         question.Contains("clearance", StringComparison.OrdinalIgnoreCase) &&
                         !string.IsNullOrWhiteSpace(profile.ClearanceLevel))
                     {
@@ -2008,6 +2056,12 @@ public static class ExternalApplicationFormAssistant
                               normalizedOption.Contains("not wish to") ||
                               normalizedOption.Contains("do not provide");
         if (isDeclineAnswer && isDeclineOption)
+        {
+            return true;
+        }
+
+        if ((normalizedAnswer is "mobile" or "mobile phone" or "cell" or "cell phone" or "cellular" or "home cellular") &&
+            (normalizedOption is "mobile" or "mobile phone" or "cell" or "cell phone" or "cellular" or "home cellular"))
         {
             return true;
         }

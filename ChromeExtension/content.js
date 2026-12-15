@@ -7,6 +7,160 @@
 
   const isTopFrame = window === window.top;
   const HIGHLIGHT_CLASS = "ja-autofill-missing-required";
+  let isRunningExtensionFill = false;
+  const watchedComboboxes = new WeakSet();
+  const recentlyLearned = new Map();
+
+  function tagWatchQuestion(el, question) {
+    if (!el || !question) return;
+    el.setAttribute("data-ja-watch-question", question);
+    if (el.getAttribute("role") === "combobox" || el.getAttribute("aria-haspopup") === "listbox" || el.tagName === "A") {
+      observeCustomCombobox(el, question);
+    }
+  }
+
+  function sendLearnedAnswer(question, answer, sourceEl) {
+    const q = clean(question);
+    const a = clean(answer);
+    if (!q || !a || M.isPlaceholderText(a)) return;
+    const dedupKey = `${q.toLowerCase()}=>${a.toLowerCase()}`;
+    const lastTs = recentlyLearned.get(dedupKey) || 0;
+    if (Date.now() - lastTs < 15000) return;
+    recentlyLearned.set(dedupKey, Date.now());
+
+    if (sourceEl) {
+      sourceEl.classList.remove(HIGHLIGHT_CLASS);
+      sourceEl.closest?.(`.${HIGHLIGHT_CLASS}`)?.classList.remove(HIGHLIGHT_CLASS);
+    }
+
+    try {
+      chrome.runtime.sendMessage({
+        type: "JA_LEARN_ANSWER",
+        question: q,
+        answer: a,
+        url: window.location.href
+      });
+    } catch {
+      // Ignore messaging errors on unloading frames
+    }
+  }
+
+  function observeCustomCombobox(el, question) {
+    if (!el || watchedComboboxes.has(el)) return;
+    watchedComboboxes.add(el);
+    let lastVal = readCurrentValue(el) || "";
+
+    const checkAndLearn = () => {
+      if (isRunningExtensionFill) {
+        lastVal = readCurrentValue(el) || "";
+        return;
+      }
+      const nowVal = readCurrentValue(el) || "";
+      if (nowVal && nowVal !== lastVal && !M.isPlaceholderText(nowVal)) {
+        lastVal = nowVal;
+        const q = el.getAttribute("data-ja-watch-question") || question || getFieldLabel(el);
+        sendLearnedAnswer(q, nowVal, el);
+      }
+    };
+
+    const obs = new MutationObserver(() => checkAndLearn());
+    obs.observe(el, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["value", "aria-label", "title"] });
+    el.addEventListener("blur", () => setTimeout(checkAndLearn, 200), true);
+  }
+
+  function startManualAnswerLearner() {
+    if (!isLikelyJobApplicationPage() && isTopFrame) return;
+
+    const handleUserFieldCommit = (evt) => {
+      if (isRunningExtensionFill) return;
+      if (evt && evt.isTrusted === false) return;
+      const target = evt?.target;
+      if (!target || !(target instanceof Element) || isInChrome(target)) return;
+
+      const tag = target.tagName;
+      if (tag === "INPUT") {
+        const type = (target.type || "text").toLowerCase();
+        if (type === "password" || type === "hidden" || type === "file" || type === "submit" || type === "button" || type === "search") return;
+
+        if (type === "checkbox") {
+          if (!target.checked) return;
+          const q = target.getAttribute("data-ja-watch-question") || getFieldLabel(target);
+          if (target.hasAttribute("data-ja-watch-question") || target.classList.contains(HIGHLIGHT_CLASS)) {
+            sendLearnedAnswer(q, "Yes", target);
+          }
+          return;
+        }
+
+        if (type === "radio") {
+          if (!target.checked) return;
+          const container = target.closest("fieldset, [role='radiogroup'], tr, .iCIMS_FieldRow, .form-group, div");
+          const q = target.getAttribute("data-ja-watch-question") ||
+            container?.getAttribute("data-ja-watch-question") ||
+            clean(container?.querySelector("legend, .iCIMS_Label, label, p, h3, h4")?.innerText || "");
+          const optLabel = getFieldLabel(target) || target.value;
+          if (q && optLabel) {
+            sendLearnedAnswer(q, optLabel, target);
+          }
+          return;
+        }
+
+        // Text / number / tel / email / url inputs
+        const val = clean(target.value);
+        if (!val) return;
+        const q = target.getAttribute("data-ja-watch-question") || getFieldLabel(target);
+        if (q && (target.hasAttribute("data-ja-watch-question") || target.classList.contains(HIGHLIGHT_CLASS) || isFieldRequired(target, q))) {
+          sendLearnedAnswer(q, val, target);
+        }
+        return;
+      }
+
+      if (tag === "TEXTAREA") {
+        const val = clean(target.value);
+        if (!val) return;
+        const q = target.getAttribute("data-ja-watch-question") || getFieldLabel(target);
+        if (q && (target.hasAttribute("data-ja-watch-question") || target.classList.contains(HIGHLIGHT_CLASS) || isFieldRequired(target, q))) {
+          sendLearnedAnswer(q, val, target);
+        }
+        return;
+      }
+
+      if (tag === "SELECT") {
+        const selected = target.options?.[target.selectedIndex];
+        const val = clean(selected?.text || target.value);
+        if (!val || M.isPlaceholderText(val)) return;
+        const q = target.getAttribute("data-ja-watch-question") || getFieldLabel(target);
+        if (q) {
+          sendLearnedAnswer(q, val, target);
+        }
+      }
+    };
+
+    document.addEventListener("change", handleUserFieldCommit, true);
+    document.addEventListener("blur", (evt) => {
+      const t = evt?.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
+        handleUserFieldCommit(evt);
+      }
+    }, true);
+    // Capture user clicks on watched segmented toggle buttons (e.g., Ashby Yes/No button groups) and ARIA role="radio"
+    document.addEventListener("click", (evt) => {
+      if (isRunningExtensionFill) return;
+      if (evt && evt.isTrusted === false) return;
+      const raw = evt?.target;
+      if (!raw || !(raw instanceof Element) || isInChrome(raw)) return;
+      const btn = raw.closest('button, [role="radio"]');
+      if (!btn || isInChrome(btn)) return;
+      const watchedHost = btn.hasAttribute("data-ja-watch-question")
+        ? btn
+        : btn.closest("[data-ja-watch-question]");
+      if (!watchedHost) return;
+      const q = watchedHost.getAttribute("data-ja-watch-question") || "";
+      const choiceText = clean(btn.innerText || btn.getAttribute("aria-label") || "");
+      if (q && choiceText && !M.isPlaceholderText(choiceText)) {
+        sendLearnedAnswer(q, choiceText, watchedHost);
+      }
+    }, true);
+  }
 
   // React / Vue / Angular compatible value setter
   function setNativeValue(el, value) {
@@ -79,7 +233,11 @@
       }
     }
     if (parts.length === 0) {
-      const aria = clean(el.getAttribute("aria-label"));
+      let aria = clean(el.getAttribute("aria-label"));
+      // Workday dropdown buttons often put placeholder + required state inside aria-label,
+      // e.g. "Phone Device Type Select One Required" or "Select One Required".
+      aria = clean(aria.replace(/\b(?:select\s+one|please\s+select(?:\s+one)?|choose\s+one)\b(?:\s+required\b)?/gi, "")
+        .replace(/\brequired\s*$/i, ""));
       if (aria && !M.isPlaceholderText(aria)) parts.push(aria);
     }
     if (parts.length === 0) {
@@ -90,12 +248,20 @@
       }
     }
     if (parts.length === 0) {
-      const container = el.closest(".iCIMS_FieldRow, .form-group, .field, .form-field, td, tr, li, fieldset, [class*='question' i]");
+      const container = el.closest('[data-automation-id^="formField-"], .iCIMS_FieldRow, .form-group, .field, .form-field, td, tr, li, fieldset, [class*="question" i]');
       if (container) {
-        const heading = container.querySelector("label, legend, .iCIMS_Label, .field-label, p, span");
-        if (heading && !heading.contains(el)) {
-          const t = clean(heading.innerText);
-          if (t && t.length <= 260) parts.push(t);
+        const richOrLabel = container.querySelector('[data-automation-id="richText"], label, legend, .iCIMS_Label, .field-label');
+        if (richOrLabel && !richOrLabel.contains(el)) {
+          const t = clean(richOrLabel.innerText);
+          if (t && t.length <= 2000) parts.push(t);
+        }
+        if (parts.length === 0) {
+          const paras = Array.from(container.querySelectorAll("p, span"))
+            .filter(node => !node.contains(el) && !el.contains(node) && !node.closest("button, select, input, textarea"))
+            .map(node => clean(node.innerText))
+            .filter(t => t && t !== "*" && !M.isPlaceholderText(t));
+          const combined = clean([...new Set(paras)].join(" "));
+          if (combined && combined.length <= 2000) parts.push(combined);
         }
       }
     }
@@ -116,8 +282,8 @@
         document.querySelector(`label[for="${CSS.escape(baseId)}"]`);
       if (lbl && (/\*/.test(lbl.innerText) || lbl.querySelector(".iCIMS_Required, .required"))) return true;
     }
-    const row = el.closest(".iCIMS_FieldRow, .form-group, .field, td");
-    if (row && row.querySelector("label .required, .iCIMS_Required")) return true;
+    const row = el.closest('[data-automation-id^="formField-"], .iCIMS_FieldRow, .form-group, .field, td');
+    if (row && (row.querySelector("label .required, .iCIMS_Required, abbr") || /\*/.test(row.querySelector("label")?.innerText || ""))) return true;
     return false;
   }
 
@@ -139,6 +305,50 @@
     }
     const txt = clean(el.innerText);
     return M.isPlaceholderText(txt) ? "" : txt;
+  }
+
+  function findPhoneTypeFallbackOption(options, getText, question) {
+    if (!/\b(?:phone\s*(?:device\s*)?type|device\s*type)\b/i.test(question || "")) return null;
+    const priority = [
+      "mobile",
+      "mobile phone",
+      "cell",
+      "cell phone",
+      "home cellular",
+      "cellular",
+      "home",
+      "home phone",
+      "personal"
+    ];
+    for (const candidate of priority) {
+      const exact = options.find(opt => M.normalizeText(getText(opt)) === candidate);
+      if (exact) return exact;
+    }
+    for (const candidate of priority) {
+      const partial = options.find(opt => {
+        const norm = M.normalizeText(getText(opt));
+        if (!norm || /\b(?:work|office|business|fax|pager)\b/.test(norm)) return false;
+        return norm.includes(candidate);
+      });
+      if (partial) return partial;
+    }
+    return null;
+  }
+
+  function findLooseYesNoOption(options, getText, answer) {
+    const a = M.normalizeText(answer);
+    if (a !== "yes" && a !== "no") return null;
+    if (a === "yes") {
+      return options.find(opt => {
+        const n = M.normalizeText(getText(opt));
+        return n === "yes" || n.startsWith("yes ") || n.startsWith("i am ") || n.startsWith("i do ") || n.startsWith("i have ") || n.startsWith("i consent") || n === "agree" || n === "i agree";
+      }) || null;
+    }
+    return options.find(opt => {
+      const n = M.normalizeText(getText(opt));
+      if (n.includes("identify as a veteran")) return false;
+      return n === "no" || n.startsWith("no ") || n.includes("i do not ") || n.includes("i don t ") || n.includes("i have not ") || n.includes("i am not ") || n.includes("none of the above");
+    }) || null;
   }
 
   async function fillIcimsDropdown(triggerEl, answer, question) {
@@ -185,6 +395,12 @@
     if (!match) {
       match = options.find(li => M.answersEqual(answer, li.innerText || li.getAttribute("aria-label") || "", question));
     }
+    if (!match) {
+      match = findPhoneTypeFallbackOption(options, li => li.innerText || li.getAttribute("aria-label") || "", question);
+    }
+    if (!match) {
+      match = findLooseYesNoOption(options, li => li.innerText || li.getAttribute("aria-label") || "", answer);
+    }
     if (!match && /how did you hear|source/i.test(question)) {
       match = options.find(li => /linkedin/i.test(li.innerText || "")) ||
         options.find(li => /job board/i.test(li.innerText || "")) ||
@@ -204,27 +420,48 @@
   }
 
   async function fillGenericCombobox(el, answer, question) {
-    el.scrollIntoView({ block: "center", behavior: "instant" });
-    el.click();
-    await sleep(250);
-
-    const controlledId = (el.getAttribute("aria-controls") || el.getAttribute("aria-owns") || "").split(/\s+/)[0];
-    let scope = controlledId ? document.getElementById(controlledId) : null;
-    if (!scope || !isVisible(scope)) {
-      const popups = Array.from(document.querySelectorAll('[role="listbox"], .select__menu, [data-automation-id="activeListContainer"]')).filter(isVisible);
-      scope = popups[popups.length - 1] || document;
+    const clickTarget = el.closest(".select__control, [class*='select__control']") || el;
+    clickTarget.scrollIntoView({ block: "center", behavior: "instant" });
+    if (clickTarget.tagName === "BUTTON") {
+      clickTarget.focus();
+      clickTarget.click();
+    } else {
+      clickTarget.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      clickTarget.click();
+      if (el.tagName === "INPUT") {
+        el.focus();
+      }
     }
 
-    const opts = Array.from(scope.querySelectorAll('[role="option"], .select__option, li'))
-      .filter(opt => isVisible(opt) && !M.isPlaceholderText(opt.innerText));
+    let opts = [];
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await sleep(200);
+      const controlledId = (el.getAttribute("aria-controls") || el.getAttribute("aria-owns") || "").split(/\s+/)[0];
+      let scope = controlledId ? document.getElementById(controlledId) : null;
+      if (!scope || !isVisible(scope)) {
+        const popups = Array.from(document.querySelectorAll('[role="listbox"], .select__menu, [class*="select__menu"], [data-automation-id="activeListContainer"]')).filter(isVisible);
+        scope = popups[popups.length - 1] || null;
+      }
+      if (!scope) continue;
+      opts = Array.from(scope.querySelectorAll('[role="option"]:not([data-automation-id="selectedItem"]), .select__option, div[class*="-option"], li'))
+        .filter(opt => isVisible(opt) && !M.isPlaceholderText(opt.innerText));
+      if (opts.length > 0) break;
+    }
 
     let match = opts.find(opt => M.normalizeText(opt.innerText) === M.normalizeText(answer));
     if (!match) match = opts.find(opt => M.answersEqual(answer, opt.innerText, question));
+    if (!match) match = findPhoneTypeFallbackOption(opts, opt => opt.innerText || "", question);
+    if (!match) match = findLooseYesNoOption(opts, opt => opt.innerText || "", answer);
     if (match) {
+      match.scrollIntoView({ block: "nearest", behavior: "instant" });
+      match.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
       match.click();
       await sleep(180);
       return true;
     }
+
+    // Close menu cleanly if nothing matched
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     return false;
   }
 
@@ -252,6 +489,11 @@
     let match = opts.find(o => o.value && !M.isPlaceholderText(o.text) && M.normalizeText(o.text) === M.normalizeText(answer));
     if (!match) {
       match = opts.find(o => o.value && !M.isPlaceholderText(o.text) && M.answersEqual(answer, o.text, question));
+    }
+    if (!match) {
+      const selectable = opts.filter(o => o.value && !M.isPlaceholderText(o.text));
+      match = findPhoneTypeFallbackOption(selectable, o => o.text || "", question) ||
+        findLooseYesNoOption(selectable, o => o.text || "", answer);
     }
     if (!match && /how did you hear|source/i.test(question)) {
       match = opts.find(o => /linkedin/i.test(o.text)) ||
@@ -308,8 +550,148 @@
     return fixed;
   }
 
+  function findWorkdayExperiencePanels() {
+    const titleSelector = '[data-automation-id="jobTitle"], input[name="jobTitle"], [data-automation-id="formField-jobTitle"] input';
+    const companySelector = '[data-automation-id="company"], input[name="companyName"], input[name="company"], [data-automation-id="formField-company"] input, [data-automation-id="formField-companyName"] input';
+    const titleInputs = Array.from(document.querySelectorAll(titleSelector)).filter(isVisible);
+    const panels = [];
+    const seen = new Set();
+
+    for (const titleEl of titleInputs) {
+      let cur = titleEl.parentElement;
+      let best = null;
+      for (let depth = 0; depth < 14 && cur && cur !== document.body; depth++, cur = cur.parentElement) {
+        const titlesInNode = cur.querySelectorAll(titleSelector).length;
+        if (titlesInNode !== 1) {
+          if (best) break;
+          continue;
+        }
+        const hasCompany = Boolean(cur.querySelector(companySelector));
+        if (!hasCompany) continue;
+        best = cur;
+        if (cur.querySelector('[data-automation-id="dateInputWrapper"], [data-automation-id="dateSectionYear-input"], [data-automation-id="panel-set-delete-button"], textarea')) {
+          best = cur;
+        }
+      }
+      if (best && !seen.has(best)) {
+        seen.add(best);
+        panels.push(best);
+      }
+    }
+    return panels;
+  }
+
+  function isKnownResumeEmployer(companyText, profile) {
+    const norm = M.normalizeText(companyText);
+    if (!norm) return false;
+    const knownTokens = [
+      "rsa conference", "rsac", "allata", "skybridge",
+      "bering straits", "bsnc", "osteopathic", "acom", "dsci",
+      "ernst young", "ernst and young"
+    ];
+    if (knownTokens.some(tok => norm.includes(tok) || (norm.length >= 3 && tok.includes(norm)))) {
+      return true;
+    }
+    for (const w of (profile?.workHistory || [])) {
+      const c = M.normalizeText(w.company || "");
+      if (!c) continue;
+      const base = M.normalizeText((w.company || "").split("(")[0]);
+      if (norm.includes(base) || base.includes(norm) || norm.includes(c) || c.includes(norm)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function fixWorkdaySplitWorkExperience(profile) {
+    const titleSelector = '[data-automation-id="jobTitle"], input[name="jobTitle"], [data-automation-id="formField-jobTitle"] input';
+    const companySelector = '[data-automation-id="company"], input[name="companyName"], input[name="company"], [data-automation-id="formField-company"] input, [data-automation-id="formField-companyName"] input';
+    const descSelector = '[data-automation-id="description"], textarea[data-automation-id="description"], textarea';
+    let fixedCount = 0;
+
+    for (let guard = 0; guard < 8; guard++) {
+      const panels = findWorkdayExperiencePanels();
+      if (panels.length < 2) break;
+
+      let mergedOne = false;
+      for (let i = 1; i < panels.length; i++) {
+        const panel = panels[i];
+        const titleEl = panel.querySelector(titleSelector);
+        const companyEl = panel.querySelector(companySelector);
+        const descEl = panel.querySelector(descSelector);
+
+        const titleVal = (titleEl?.value || "").trim();
+        const companyVal = (companyEl?.value || "").trim();
+        const descVal = (descEl?.value || "").trim();
+
+        const dateInputs = Array.from(panel.querySelectorAll(
+          '[data-automation-id="dateSectionMonth-input"], [data-automation-id="dateSectionYear-input"], input[aria-label="Month"], input[aria-label="Year"], input[placeholder*="YYYY" i]'
+        ));
+        const hasDates = dateInputs.some(inp => /\d{2,4}/.test((inp.value || "").trim()));
+
+        // A Workday resume-parsed split bullet creates a bogus card with an unrecognized company
+        // (e.g. "Cloud Microservices Systems") and blank Job Title and/or blank From/To dates.
+        const isBogusSplit =
+          !isKnownResumeEmployer(companyVal, profile) &&
+          (!titleVal || !hasDates) &&
+          (companyVal.length > 0 || descVal.length > 0);
+
+        if (!isBogusSplit) continue;
+
+        const prevPanel = panels[i - 1];
+        const prevDescEl = prevPanel.querySelector(descSelector);
+        if (prevDescEl) {
+          const prevDesc = (prevDescEl.value || "").trim();
+          let fragment = "";
+          if (descVal) {
+            if (companyVal && !M.normalizeText(descVal).startsWith(M.normalizeText(companyVal))) {
+              fragment = `${companyVal}: ${descVal}`;
+            } else {
+              fragment = descVal;
+            }
+          } else if (companyVal) {
+            fragment = companyVal;
+          }
+
+          if (fragment) {
+            const probe = M.normalizeText(descVal || fragment).slice(0, 48);
+            const alreadyPresent = probe.length >= 12 && M.normalizeText(prevDesc).includes(probe);
+            if (!alreadyPresent) {
+              const combined = prevDesc ? `${prevDesc}\n\n${fragment}` : fragment;
+              prevDescEl.scrollIntoView({ block: "center", behavior: "instant" });
+              setNativeValue(prevDescEl, combined);
+              fixedCount++;
+            }
+          }
+        }
+
+        // Click Delete on the bogus split Work Experience panel
+        const deleteBtn =
+          panel.querySelector('[data-automation-id="panel-set-delete-button"]') ||
+          Array.from(panel.querySelectorAll("button")).find(b =>
+            isVisible(b) && (/^delete$/i.test(clean(b.innerText)) || /delete/i.test(b.getAttribute("aria-label") || ""))
+          );
+        if (deleteBtn) {
+          deleteBtn.scrollIntoView({ block: "center", behavior: "instant" });
+          deleteBtn.click();
+          fixedCount++;
+          mergedOne = true;
+          await sleep(450);
+          break;
+        }
+      }
+
+      if (!mergedOne) break;
+    }
+
+    return fixedCount;
+  }
+
   async function fillEducationAndWorkHistory(profile) {
     let filled = 0;
+
+    // 0. Merge any Workday split Work Experience panels (e.g. "Cloud Microservices Systems" split out of Allata)
+    filled += await fixWorkdaySplitWorkExperience(profile);
 
     // 1. Remove bogus COMPTIA school row if present in iCIMS education section
     const schoolInputs = Array.from(document.querySelectorAll('input[id*="School" i], input[name*="School" i]')).filter(isVisible);
@@ -418,6 +800,142 @@
     return filled;
   }
 
+  function findCommonAncestor(elements) {
+    const list = (elements || []).filter(Boolean);
+    if (list.length === 0) return null;
+    let ancestor = list[0].parentElement || list[0];
+    while (ancestor && ancestor !== document.body) {
+      if (list.every(el => ancestor.contains(el))) {
+        return ancestor;
+      }
+      ancestor = ancestor.parentElement;
+    }
+    return list[0].closest("fieldset, [role='radiogroup'], .ashby-application-form-field-entry, tr, .iCIMS_FieldRow, .form-group") || list[0].parentElement;
+  }
+
+  function inferQuestionFromOptionLabels(optionLabels) {
+    const joined = (optionLabels || []).map(l => clean(l).toLowerCase()).join(" | ");
+    if (!joined) return "";
+    if (/\bmale\b/.test(joined) && /\bfemale\b/.test(joined)) return "Gender";
+    if (/\bwhite\b/.test(joined) && (/\basian\b/.test(joined) || /\bblack or african american\b/.test(joined) || /\bhispanic or latino\b/.test(joined) || /\btwo or more races\b/.test(joined))) {
+      return "Race/Ethnicity";
+    }
+    if (/\bprotected veteran\b/.test(joined) || /\bnot a veteran\b/.test(joined)) return "Veteran Status";
+    if (/\bhave a disability\b/.test(joined) || /\bdo not have a disability\b/.test(joined)) return "Disability Status";
+    return "";
+  }
+
+  function isToggleButtonSelected(btn) {
+    if (!btn) return false;
+    if (btn.getAttribute("aria-pressed") === "true" ||
+        btn.getAttribute("aria-checked") === "true" ||
+        btn.getAttribute("data-selected") === "true" ||
+        btn.getAttribute("data-checked") === "true") {
+      return true;
+    }
+    const ds = (btn.getAttribute("data-state") || "").toLowerCase();
+    if (ds === "on" || ds === "checked" || ds === "active" || ds === "selected") return true;
+    const cls = typeof btn.className === "string" ? btn.className : "";
+    return /(?:^|[\s_-])(?:active|selected|checked|pressed)(?:$|[\s_-])/i.test(cls);
+  }
+
+  function extractToggleGroupQuestion(startContainer, memberEls) {
+    if (!startContainer) return "";
+    const memberSet = new Set(memberEls || []);
+    const isInsideMember = (node) => {
+      for (const m of memberSet) {
+        if (m === node || m.contains(node)) return true;
+      }
+      return false;
+    };
+
+    const readAria = (el) => {
+      const labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+      if (labelledBy) {
+        const parts = labelledBy.split(/\s+/).map(id => clean(document.getElementById(id)?.innerText || "")).filter(Boolean);
+        if (parts.length > 0) return parts.join(" ");
+      }
+      const aria = clean(el.getAttribute("aria-label") || "");
+      return aria;
+    };
+
+    let cur = startContainer;
+    for (let depth = 0; depth < 5 && cur && cur !== document.body && cur.tagName !== "FORM"; depth++, cur = cur.parentElement) {
+      const ariaQ = readAria(cur);
+      if (ariaQ && ariaQ.length >= 4 && !/^(?:yes|no|radio\s*group)$/i.test(ariaQ)) {
+        return ariaQ;
+      }
+
+      const candidates = cur.querySelectorAll('legend, label, .iCIMS_Label, [class*="questionTitle" i], [class*="fieldLabel" i], [class*="label" i], h3, h4, p');
+      for (const cand of candidates) {
+        if (!isVisible(cand) || isInsideMember(cand)) continue;
+        // Skip option labels wrapping a radio/checkbox
+        if (cand.querySelector('input[type="radio"], input[type="checkbox"], button')) continue;
+        const t = clean(cand.innerText);
+        if (!t || t.length < 4 || /^(?:yes|no|n\/a|other)$/i.test(t)) continue;
+        return t;
+      }
+    }
+    return "";
+  }
+
+  function collectCustomToggleGroups() {
+    const groups = [];
+    const claimedButtons = new Set();
+
+    // A. Explicit ARIA [role="radiogroup"] containing [role="radio"] buttons/divs
+    const ariaGroups = Array.from(document.querySelectorAll('[role="radiogroup"]'));
+    for (const grp of ariaGroups) {
+      if (isInChrome(grp) || !isVisible(grp)) continue;
+      if (grp.querySelector('input[type="radio"]')) continue; // handled by native radio pass
+      const btns = Array.from(grp.querySelectorAll('[role="radio"]')).filter(b => !b.disabled && isVisible(b));
+      if (btns.length < 2 || btns.length > 8) continue;
+      const q = extractToggleGroupQuestion(grp, btns);
+      if (!q) continue;
+      btns.forEach(b => claimedButtons.add(b));
+      const required = grp.getAttribute("aria-required") === "true" || /\*/.test(q);
+      groups.push({ container: grp, buttons: btns, question: q, required });
+    }
+
+    // B. Segmented Yes/No or toggle <button> groups (e.g., Ashby [ Yes | No ] button controls)
+    const candidateButtons = Array.from(document.querySelectorAll('button:not([type="submit"]):not([type="reset"])'))
+      .filter(b => !b.disabled && !isInChrome(b) && isVisible(b) && !claimedButtons.has(b));
+
+    const byParent = new Map();
+    for (const btn of candidateButtons) {
+      const parent = btn.parentElement;
+      if (!parent) continue;
+      if (!byParent.has(parent)) byParent.set(parent, []);
+      byParent.get(parent).push(btn);
+    }
+
+    const navActionRe = /^(?:submit|next|back|continue|save|cancel|apply|upload|attach|close|sign\s*in|log\s*in|create\s*account|skip|add|remove|delete|edit)$/i;
+
+    for (const [parent, btns] of byParent.entries()) {
+      if (btns.length < 2 || btns.length > 6) continue;
+      const labels = btns.map(b => clean(b.innerText || b.getAttribute("aria-label") || ""));
+      if (labels.some(l => !l || l.length > 60 || navActionRe.test(l))) continue;
+
+      const isYesNoPair = labels.some(l => /^yes$/i.test(l)) && labels.some(l => /^no$/i.test(l));
+      const hasAriaPressed = btns.every(b => b.hasAttribute("aria-pressed") || b.hasAttribute("aria-checked") || b.hasAttribute("data-selected"));
+      if (!isYesNoPair && !hasAriaPressed) continue;
+
+      const q = extractToggleGroupQuestion(parent, btns);
+      if (!q) continue;
+
+      const fieldContainer = parent.closest('.ashby-application-form-field-entry, fieldset, [role="group"], .form-group') || parent;
+      const required = parent.getAttribute("aria-required") === "true" ||
+        fieldContainer.getAttribute("aria-required") === "true" ||
+        Boolean(fieldContainer.querySelector('[class*="required" i], .required')) ||
+        /\*/.test(q);
+
+      btns.forEach(b => claimedButtons.add(b));
+      groups.push({ container: parent, buttons: btns, question: q, required });
+    }
+
+    return groups;
+  }
+
   async function runSinglePass(profile, options = {}) {
     let filledCount = 0;
     const filledFields = [];
@@ -463,12 +981,30 @@
         }
       } else if (req && !checked) {
         cb.classList.add(HIGHLIGHT_CLASS);
-        unansweredRequired.push(lbl || cb.id || "Required checkbox");
+        const q = lbl || cb.id || "Required checkbox";
+        tagWatchQuestion(cb, q);
+        unansweredRequired.push(q);
       }
     }
 
-    // 2. Radio groups
-    const radios = Array.from(document.querySelectorAll('input[type="radio"]')).filter(r => !r.disabled && !isInChrome(r) && isVisible(r));
+    // 2. Radio groups (native <input type="radio">, including visually-hidden inputs styled as toggle pills)
+    const getRadioClickTarget = (radio) => {
+      if (isVisible(radio)) return radio;
+      if (radio.id) {
+        const lbl = document.querySelector(`label[for="${CSS.escape(radio.id)}"]`);
+        if (lbl && isVisible(lbl)) return lbl;
+      }
+      const wrapped = radio.closest("label");
+      if (wrapped && isVisible(wrapped)) return wrapped;
+      const parent = radio.parentElement;
+      if (parent && isVisible(parent) && parent.querySelectorAll('input[type="radio"]').length === 1) {
+        return parent;
+      }
+      return null;
+    };
+
+    const radios = Array.from(document.querySelectorAll('input[type="radio"]'))
+      .filter(r => !r.disabled && !isInChrome(r) && Boolean(getRadioClickTarget(r)));
     const radioGroups = new Map();
     for (const r of radios) {
       const key = r.name || r.id;
@@ -477,27 +1013,84 @@
     }
     for (const [groupName, groupRadios] of radioGroups.entries()) {
       if (groupRadios.some(r => r.checked)) continue;
-      const container = groupRadios[0].closest("fieldset, [role='radiogroup'], tr, .iCIMS_FieldRow, .form-group, div");
-      const groupQ = clean(
-        container?.querySelector("legend, .iCIMS_Label, label, p, h3, h4")?.innerText ||
-        groupName
-      );
-      const optionLabels = groupRadios.map(r => getFieldLabel(r));
+      const commonContainer = findCommonAncestor(groupRadios);
+      const container = commonContainer?.closest("fieldset, [role='radiogroup'], .ashby-application-form-field-entry, tr, .iCIMS_FieldRow, .form-group") || commonContainer;
+      const optionLabels = groupRadios.map(r => getFieldLabel(r) || clean(getRadioClickTarget(r)?.innerText || ""));
+      const optionSet = new Set(optionLabels.map(l => clean(l).toLowerCase()).filter(Boolean));
+      const inferredQ = inferQuestionFromOptionLabels(optionLabels);
+      let groupQ = extractToggleGroupQuestion(container, groupRadios);
+      if (!groupQ || optionSet.has(clean(groupQ).toLowerCase())) {
+        groupQ = inferredQ || groupName;
+      } else if (inferredQ && !/\b(?:gender|race|ethnicity|veteran|disability|hispanic|latino)\b/i.test(groupQ)) {
+        // When a long EEO preamble/bullet list sits between the heading and radio options (e.g. Ashby Race),
+        // prefer the unambiguous semantic group type inferred directly from the EEO options.
+        groupQ = inferredQ;
+      }
       const isYesNo = optionLabels.some(l => /^yes$/i.test(l)) && optionLabels.some(l => /^no$/i.test(l));
       const ans = M.answerForQuestion(profile, groupQ, { type: "radio", name: groupName, isYesNo });
       if (ans) {
         const target = groupRadios.find((r, idx) => M.answersEqual(ans, optionLabels[idx], groupQ));
         if (target) {
-          target.click();
+          const clickTarget = getRadioClickTarget(target) || target;
+          clickTarget.click();
+          if (!target.checked) target.click();
           target.dispatchEvent(new Event("change", { bubbles: true }));
           filledCount++;
-          filledFields.push(`${groupQ}: ${getFieldLabel(target)}`);
+          filledFields.push(`${groupQ}: ${optionLabels[groupRadios.indexOf(target)] || getFieldLabel(target)}`);
           continue;
         }
       }
-      if (groupRadios.some(r => isFieldRequired(r, groupQ))) {
+      if (groupRadios.some(r => isFieldRequired(r, groupQ)) || /\*/.test(groupQ)) {
         container?.classList.add(HIGHLIGHT_CLASS);
-        unansweredRequired.push(groupQ || groupName);
+        const q = groupQ || groupName;
+        if (container) tagWatchQuestion(container, q);
+        for (const r of groupRadios) {
+          tagWatchQuestion(r, q);
+          const lblTarget = getRadioClickTarget(r);
+          if (lblTarget && lblTarget !== r) tagWatchQuestion(lblTarget, q);
+        }
+        unansweredRequired.push(q);
+      } else {
+        const q = groupQ || groupName;
+        if (container) tagWatchQuestion(container, q);
+        for (const r of groupRadios) {
+          tagWatchQuestion(r, q);
+          const lblTarget = getRadioClickTarget(r);
+          if (lblTarget && lblTarget !== r) tagWatchQuestion(lblTarget, q);
+        }
+      }
+    }
+
+    // 2b. Custom segmented button toggles (e.g., Ashby [Yes | No] button pairs) & ARIA [role="radiogroup"]
+    const buttonGroups = collectCustomToggleGroups();
+    for (const group of buttonGroups) {
+      if (group.buttons.some(isToggleButtonSelected)) continue;
+      const optionLabels = group.buttons.map(b => clean(b.innerText || b.getAttribute("aria-label") || ""));
+      const inferredQ = inferQuestionFromOptionLabels(optionLabels);
+      let groupQ = group.question;
+      if (!groupQ || (inferredQ && !/\b(?:gender|race|ethnicity|veteran|disability|hispanic|latino)\b/i.test(groupQ))) {
+        groupQ = inferredQ || groupQ;
+      }
+      if (!groupQ) continue;
+      const isYesNo = optionLabels.some(l => /^yes$/i.test(l)) && optionLabels.some(l => /^no$/i.test(l));
+      const ans = M.answerForQuestion(profile, groupQ, { type: "radio", isYesNo });
+      if (ans) {
+        const idx = optionLabels.findIndex(lbl => M.answersEqual(ans, lbl, groupQ));
+        if (idx >= 0) {
+          group.buttons[idx].click();
+          filledCount++;
+          filledFields.push(`${groupQ}: ${optionLabels[idx]}`);
+          continue;
+        }
+      }
+      if (group.required) {
+        group.container.classList.add(HIGHLIGHT_CLASS);
+        tagWatchQuestion(group.container, groupQ);
+        for (const b of group.buttons) tagWatchQuestion(b, groupQ);
+        unansweredRequired.push(groupQ);
+      } else {
+        tagWatchQuestion(group.container, groupQ);
+        for (const b of group.buttons) tagWatchQuestion(b, groupQ);
       }
     }
 
@@ -546,6 +1139,7 @@
         dataAutomationId: field.getAttribute("data-automation-id") || "",
         required: req,
         isYesNo,
+        isSelectLike: isCombo || isIcimsDd || field.tagName === "SELECT",
         digitsOnly,
         sectionHint,
         password
@@ -554,7 +1148,11 @@
       if (!ans) {
         if (req && !cur) {
           field.classList.add(HIGHLIGHT_CLASS);
-          unansweredRequired.push(question || field.id || field.name || "Required field");
+          const q = question || field.id || field.name || "Required field";
+          tagWatchQuestion(field, q);
+          unansweredRequired.push(q);
+        } else if (!cur && question) {
+          tagWatchQuestion(field, question);
         }
         continue;
       }
@@ -564,7 +1162,7 @@
         ok = fillNativeSelect(field, ans, question);
       } else if (isIcimsDd) {
         ok = await fillIcimsDropdown(field, ans, question);
-      } else if (isCombo && field.tagName !== "INPUT") {
+      } else if (isCombo) {
         ok = await fillGenericCombobox(field, ans, question);
       } else {
         setNativeValue(field, ans);
@@ -576,7 +1174,11 @@
         filledFields.push(question || field.id || field.name);
       } else if (req) {
         field.classList.add(HIGHLIGHT_CLASS);
-        unansweredRequired.push(question || field.id || field.name || "Required field");
+        const q = question || field.id || field.name || "Required field";
+        tagWatchQuestion(field, q);
+        unansweredRequired.push(q);
+      } else if (question) {
+        tagWatchQuestion(field, question);
       }
     }
 
@@ -584,51 +1186,78 @@
   }
 
   async function fillCurrentFrame(options = {}) {
-    const profileObj = await loadActiveProfile();
-    const profile = M.buildProfileIndex(profileObj);
+    isRunningExtensionFill = true;
+    try {
+      const profileObj = await loadActiveProfile();
+      const profile = M.buildProfileIndex(profileObj);
 
-    const pass1 = await runSinglePass(profile, options);
-    let totalFilled = pass1.filledCount;
-    const allFilledFields = [...pass1.filledFields];
+      // Merge & clean up any Workday resume-parsed split Work Experience cards (e.g. bullet headings parsed as fake employers)
+      // BEFORE runSinglePass so those deleted bogus cards are not flagged as unanswered required fields.
+      let totalFilled = await fixWorkdaySplitWorkExperience(profile);
 
-    // Optional address fixer for iCIMS resume-parsed wrong cities (e.g. San Francisco -> Navarre)
-    if (options.fixParsedAddress !== false) {
-      totalFilled += await fixParsedAddressIfWrong(profile);
+      const pass1 = await runSinglePass(profile, options);
+      totalFilled += pass1.filledCount;
+      const allFilledFields = [...pass1.filledFields];
+
+      // Optional address fixer for iCIMS resume-parsed wrong cities (e.g. San Francisco -> Navarre)
+      if (options.fixParsedAddress !== false) {
+        totalFilled += await fixParsedAddressIfWrong(profile);
+      }
+
+      // Optional Education & Work History filler
+      if (options.fillWorkHistory) {
+        totalFilled += await fillEducationAndWorkHistory(profile);
+      }
+
+      // Second pass after 700ms for cascading dropdowns (How did you hear -> Please specify*, Country -> State*)
+      let finalUnanswered = pass1.unansweredRequired;
+      if (pass1.filledCount > 0) {
+        await sleep(700);
+        const pass2 = await runSinglePass(profile, options);
+        totalFilled += pass2.filledCount;
+        allFilledFields.push(...pass2.filledFields);
+        finalUnanswered = pass2.unansweredRequired;
+      }
+
+      const dedupedUnanswered = [...new Set(finalUnanswered.filter(Boolean))];
+      return {
+        frameUrl: window.location.href,
+        isTopFrame,
+        filledCount: totalFilled,
+        filledFields: allFilledFields,
+        unansweredRequired: dedupedUnanswered
+      };
+    } finally {
+      isRunningExtensionFill = false;
     }
-
-    // Optional Education & Work History filler
-    if (options.fillWorkHistory) {
-      totalFilled += await fillEducationAndWorkHistory(profile);
-    }
-
-    // Second pass after 700ms for cascading dropdowns (How did you hear -> Please specify*, Country -> State*)
-    let finalUnanswered = pass1.unansweredRequired;
-    if (pass1.filledCount > 0) {
-      await sleep(700);
-      const pass2 = await runSinglePass(profile, options);
-      totalFilled += pass2.filledCount;
-      allFilledFields.push(...pass2.filledFields);
-      finalUnanswered = pass2.unansweredRequired;
-    }
-
-    const dedupedUnanswered = [...new Set(finalUnanswered.filter(Boolean))];
-    return {
-      frameUrl: window.location.href,
-      isTopFrame,
-      filledCount: totalFilled,
-      filledFields: allFilledFields,
-      unansweredRequired: dedupedUnanswered
-    };
   }
 
   async function loadActiveProfile() {
-    const stored = await chrome.storage.local.get(["customProfile", "accountPassword"]);
+    const stored = await chrome.storage.local.get(["customProfile", "accountPassword", "learnedAnswers"]);
+    let baseProfile;
     if (stored.customProfile && stored.customProfile.entries) {
-      return stored.customProfile;
+      baseProfile = stored.customProfile;
+    } else {
+      const url = chrome.runtime.getURL("default-profile.json");
+      const resp = await fetch(url);
+      baseProfile = await resp.json();
     }
-    const url = chrome.runtime.getURL("default-profile.json");
-    const resp = await fetch(url);
-    return await resp.json();
+
+    const learned = stored.learnedAnswers && typeof stored.learnedAnswers === "object"
+      ? stored.learnedAnswers
+      : null;
+    if (!learned || Object.keys(learned).length === 0) {
+      return baseProfile;
+    }
+
+    // Put learned answers FIRST so they override any stale defaults in buildProfileIndex's first-key-wins map
+    return {
+      ...baseProfile,
+      entries: {
+        ...learned,
+        ...(baseProfile.entries || {})
+      }
+    };
   }
 
   async function runFillWithStoredOptions(fillWorkHistory) {
@@ -1306,4 +1935,5 @@
   mountFloatingHudIfEnabled();
   startAuthAutoFillWatcher();
   startResumeAutoWatcher();
+  startManualAnswerLearner();
 })();

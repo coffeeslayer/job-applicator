@@ -26,6 +26,7 @@ const el = {
   filledList: document.getElementById("filled-list"),
   optAutoAuth: document.getElementById("opt-auto-auth"),
   optAutoResume: document.getElementById("opt-auto-resume"),
+  optAutoLearn: document.getElementById("opt-auto-learn"),
   optFixAddress: document.getElementById("opt-fix-address"),
   optShowHud: document.getElementById("opt-show-hud"),
   optPassword: document.getElementById("opt-password"),
@@ -34,15 +35,21 @@ const el = {
   pwStatus: document.getElementById("pw-status"),
   fileImportMd: document.getElementById("file-import-md"),
   btnResetProfile: document.getElementById("btn-reset-profile"),
+  btnClearLearned: document.getElementById("btn-clear-learned"),
   profileStatus: document.getElementById("profile-status")
 };
 
 async function refreshProfileSummary() {
-  const stored = await chrome.storage.local.get(["customProfile", "customProfileImportedAt"]);
+  const stored = await chrome.storage.local.get(["customProfile", "customProfileImportedAt", "learnedAnswers"]);
+  const learnedCount = stored.learnedAnswers && typeof stored.learnedAnswers === "object"
+    ? Object.keys(stored.learnedAnswers).length
+    : 0;
+  const learnedSuffix = learnedCount > 0 ? ` + ${learnedCount} learned` : "";
+
   if (stored.customProfile && stored.customProfile.entries) {
     const count = Object.keys(stored.customProfile.entries).length;
     const wh = (stored.customProfile.workHistory || []).length;
-    el.profileSummary.textContent = `Imported personal.md · ${count} answers, ${wh} employers`;
+    el.profileSummary.textContent = `Imported personal.md · ${count} answers${learnedSuffix}, ${wh} employers`;
     return;
   }
 
@@ -52,7 +59,7 @@ async function refreshProfileSummary() {
     const data = await resp.json();
     const count = Object.keys(data.entries || {}).length;
     const wh = (data.workHistory || []).length;
-    el.profileSummary.textContent = `Bundled default-profile.json · ${count} answers, ${wh} employers`;
+    el.profileSummary.textContent = `Bundled profile · ${count} answers${learnedSuffix}, ${wh} employers`;
   } catch {
     el.profileSummary.textContent = "Profile not found — import personal.md below";
   }
@@ -62,6 +69,7 @@ async function loadSettings() {
   const stored = await chrome.storage.local.get([
     "autoFillAuth",
     "autoUploadResume",
+    "autoLearnAnswers",
     "fixParsedAddress",
     "showHud",
     "accountPassword",
@@ -70,6 +78,7 @@ async function loadSettings() {
   ]);
   el.optAutoAuth.checked = stored.autoFillAuth !== false;
   el.optAutoResume.checked = stored.autoUploadResume !== false;
+  el.optAutoLearn.checked = stored.autoLearnAnswers !== false;
   el.optFixAddress.checked = stored.fixParsedAddress !== false;
   el.optShowHud.checked = stored.showHud !== false;
   el.queuePlatform.value = stored.queuePlatformFilter || "all";
@@ -367,6 +376,10 @@ el.optAutoResume.addEventListener("change", async () => {
   await chrome.storage.local.set({ autoUploadResume: el.optAutoResume.checked });
 });
 
+el.optAutoLearn.addEventListener("change", async () => {
+  await chrome.storage.local.set({ autoLearnAnswers: el.optAutoLearn.checked });
+});
+
 el.optFixAddress.addEventListener("change", async () => {
   await chrome.storage.local.set({ fixParsedAddress: el.optFixAddress.checked });
 });
@@ -426,6 +439,12 @@ el.fileImportMd.addEventListener("change", async (evt) => {
 el.btnResetProfile.addEventListener("click", async () => {
   await chrome.storage.local.remove(["customProfile", "customProfileImportedAt"]);
   el.profileStatus.textContent = "Reverted to bundled default-profile.json.";
+  await refreshProfileSummary();
+});
+
+el.btnClearLearned.addEventListener("click", async () => {
+  await chrome.storage.local.remove(["learnedAnswers"]);
+  el.profileStatus.textContent = "Cleared locally learned Chrome answers (personal.md unchanged).";
   await refreshProfileSummary();
 });
 
